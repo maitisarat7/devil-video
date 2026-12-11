@@ -1,0 +1,180 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: #111317;
+    color: #f3f4f6;
+  }
+}
+
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #2b303b;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #3d4454;
+}
+
+/* =========================================================
+   20 Caption & Overlay Animations (CSS preview <-> ASS tags)
+   ========================================================= */
+@keyframes dvFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes dvPopScale {
+  0% { opacity: 0; transform: scale(0.85); }
+  55% { opacity: 1; transform: scale(1.14); }
+  100% { opacity: 1; transform: scale(1); }
+}
+@keyframes dvBounceIn {
+  0% { opacity: 0; transform: scale(0.65); }
+  55% { opacity: 1; transform: scale(1.16); }
+  100% { opacity: 1; transform: scale(1); }
+}
+@keyframes dvSlideUp {
+  from { opacity: 0; transform: translateY(28px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes dvSlideDown {
+  from { opacity: 0; transform: translateY(-28px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes dvSlideLeft {
+  from { opacity: 0; transform: translateX(48px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@keyframes dvSlideRight {
+  from { opacity: 0; transform: translateX(-48px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@keyframes dvZoomIn {
+  from { opacity: 0; transform: scale(0.75); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes dvZoomOut {
+  from { opacity: 0; transform: scale(1.3); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes dvBlurReveal {
+  from { opacity: 0; filter: blur(8px); }
+  to { opacity: 1; filter: blur(0); }
+}
+@keyframes dvGlowPulse {
+  0% { filter: drop-shadow(0 0 0 rgba(59, 147, 255, 0)); }
+  50% { filter: drop-shadow(0 0 12px rgba(59, 147, 255, 0.9)); }
+  100% { filter: drop-shadow(0 0 2px rgba(59, 147, 255, 0.25)); }
+}
+@keyframes dvStretchX {
+  from { opacity: 0.4; transform: scaleX(1.35) scaleY(0.85); }
+  to { opacity: 1; transform: scaleX(1) scaleY(1); }
+}
+@keyframes dvSquashY {
+  from { opacity: 0.4; transform: scaleX(0.85) scaleY(1.3); }
+  to { opacity: 1; transform: scaleX(1) scaleY(1); }
+}
+@keyframes dvTiltIn {
+  from { opacity: 0; transform: rotate(-6deg); }
+  to { opacity: 1; transform: rotate(0deg); }
+}
+@keyframes dvFlipUp {
+  from { opacity: 0; transform: perspective(500px) rotateX(75deg); }
+  to { opacity: 1; transform: perspective(500px) rotateX(0deg); }
+}
+@keyframes dvTypewriter {
+  from { opacity: 0; transform: scaleX(0.96); }
+  to { opacity: 1; transform: scaleX(1); }
+}
+@keyframes dvTracking {
+  from { opacity: 0; letter-spacing: 0.16em; }
+  to { opacity: 1; letter-spacing: normal; }
+}
+@keyframes dvFlash {
+  0% { color: #fde047; transform: scale(1.06); }
+  100% { transform: scale(1); }
+}
+@keyframes dvDropBounce {
+  0% { opacity: 0; transform: translateY(-36px); }
+  65% { opacity: 1; transform: translateY(3px) scaleY(0.92); }
+  100% { opacity: 1; transform: translateY(0) scaleY(1); }
+}
+
+.dv-anim-none {}
+.dv-anim-fade { animation: dvFadeIn 240ms ease-out both; }
+.dv-anim-pop { animation: dvPopScale 320ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.dv-anim-bounce { animation: dvBounceIn 320ms cubic-bezier(0.34, 1.56, 0.64, 1) both; }
+.dv-anim-slide-up { animation: dvSlideUp 260ms ease-out both; }
+.dv-anim-slide-down { animation: dvSlideDown 260ms ease-out both; }
+.dv-anim-slide-left { animation: dvSlideLeft 260ms ease-out both; }
+.dv-anim-slide-right { animation: dvSlideRight 260ms ease-out both; }
+.dv-anim-zoom-in { animation: dvZoomIn 260ms ease-out both; }
+.dv-anim-zoom-out { animation: dvZoomOut 260ms ease-out both; }
+.dv-anim-blur { animation: dvBlurReveal 280ms ease-out both; }
+.dv-anim-pulse { animation: dvGlowPulse 550ms ease-in-out both; }
+.dv-anim-stretch-x { animation: dvStretchX 240ms ease-out both; }
+.dv-anim-squash-y { animation: dvSquashY 240ms ease-out both; }
+.dv-anim-tilt { animation: dvTiltIn 240ms ease-out both; }
+.dv-anim-flip { animation: dvFlipUp 280ms ease-out both; }
+.dv-anim-typewriter { animation: dvTypewriter 340ms ease-out both; }
+.dv-anim-tracking { animation: dvTracking 280ms ease-out both; }
+.dv-anim-flash { animation: dvFlash 380ms ease-out both; }
+.dv-anim-drop { animation: dvDropBounce 420ms ease-out both; }
+
+/* =========================================================
+   18 Video Transitions (CSS preview <-> FFmpeg xfade)
+   ========================================================= */
+@keyframes dvTxFade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes dvTxFadeBlack { from { filter: brightness(0); } to { filter: brightness(1); } }
+@keyframes dvTxFadeWhite { from { filter: brightness(3); } to { filter: brightness(1); } }
+@keyframes dvTxDissolve { 0% { opacity: 0.15; filter: contrast(1.4); } 100% { opacity: 1; filter: contrast(1); } }
+@keyframes dvTxWipeLeft { from { clip-path: inset(0 0 0 100%); } to { clip-path: inset(0 0 0 0); } }
+@keyframes dvTxWipeRight { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
+@keyframes dvTxWipeUp { from { clip-path: inset(100% 0 0 0); } to { clip-path: inset(0 0 0 0); } }
+@keyframes dvTxWipeDown { from { clip-path: inset(0 0 100% 0); } to { clip-path: inset(0 0 0 0); } }
+@keyframes dvTxSlideLeft { from { transform: translateX(100%); } to { transform: translateX(0); } }
+@keyframes dvTxSlideRight { from { transform: translateX(-100%); } to { transform: translateX(0); } }
+@keyframes dvTxSlideUp { from { transform: translateY(100%); } to { transform: translateY(0); } }
+@keyframes dvTxSlideDown { from { transform: translateY(-100%); } to { transform: translateY(0); } }
+@keyframes dvTxSmoothLeft { from { opacity: 0.3; transform: translateX(40%) scale(0.96); } to { opacity: 1; transform: translateX(0) scale(1); } }
+@keyframes dvTxSmoothRight { from { opacity: 0.3; transform: translateX(-40%) scale(0.96); } to { opacity: 1; transform: translateX(0) scale(1); } }
+@keyframes dvTxCircleOpen { from { clip-path: circle(0% at 50% 50%); } to { clip-path: circle(100% at 50% 50%); } }
+@keyframes dvTxCircleClose { from { clip-path: circle(120% at 50% 50%); opacity: 0.35; } to { clip-path: circle(100% at 50% 50%); opacity: 1; } }
+@keyframes dvTxRadial { from { opacity: 0; transform: rotate(-12deg) scale(1.08); } to { opacity: 1; transform: rotate(0) scale(1); } }
+@keyframes dvTxPixelize { from { filter: blur(10px) contrast(1.3); opacity: 0.2; } to { filter: blur(0) contrast(1); opacity: 1; } }
+
+.dv-tx-fade { animation: dvTxFade 600ms ease-out both; }
+.dv-tx-fadeblack { animation: dvTxFadeBlack 600ms ease-out both; }
+.dv-tx-fadewhite { animation: dvTxFadeWhite 600ms ease-out both; }
+.dv-tx-dissolve { animation: dvTxDissolve 600ms ease-out both; }
+.dv-tx-wipeleft { animation: dvTxWipeLeft 600ms ease-out both; }
+.dv-tx-wiperight { animation: dvTxWipeRight 600ms ease-out both; }
+.dv-tx-wipeup { animation: dvTxWipeUp 600ms ease-out both; }
+.dv-tx-wipedown { animation: dvTxWipeDown 600ms ease-out both; }
+.dv-tx-slideleft { animation: dvTxSlideLeft 600ms ease-out both; }
+.dv-tx-slideright { animation: dvTxSlideRight 600ms ease-out both; }
+.dv-tx-slideup { animation: dvTxSlideUp 600ms ease-out both; }
+.dv-tx-slidedown { animation: dvTxSlideDown 600ms ease-out both; }
+.dv-tx-smoothleft { animation: dvTxSmoothLeft 600ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.dv-tx-smoothright { animation: dvTxSmoothRight 600ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.dv-tx-circleopen { animation: dvTxCircleOpen 650ms ease-out both; }
+.dv-tx-circleclose { animation: dvTxCircleClose 650ms ease-out both; }
+.dv-tx-radial { animation: dvTxRadial 600ms ease-out both; }
+.dv-tx-pixelize { animation: dvTxPixelize 600ms ease-out both; }

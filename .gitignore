@@ -1,0 +1,28 @@
+# Devil Video (DV)
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+.pytest_cache/
+
+# Node / Vite
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Local media & project artifacts
+uploads/*
+!uploads/.gitkeep
+outputs/*
+!outputs/.gitkeep
+projects/*
+!projects/.gitkeep
+*.mp4
+*.mov
+*.mkv
+*.webm
+*.wav
+*.srt
+*.ass
+.env
