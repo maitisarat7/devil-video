@@ -27,6 +27,7 @@ export interface SubtitleStyle {
   italic: boolean;
   animation: string;
   animation_duration: number;
+  rotation?: number;
 }
 
 export interface TransitionConfig {
@@ -104,6 +105,7 @@ export interface OverlayItem {
   opacity: number;
   bg_color: string;
   text_color: string;
+  rotation?: number;
   start: number;
   end: number;
 }

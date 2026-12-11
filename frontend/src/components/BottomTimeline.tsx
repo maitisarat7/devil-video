@@ -26,6 +26,7 @@ import type {
 import { formatTimecode } from "../utils/time";
 
 export type TimelineItemKind =
+  | "video"
   | "caption"
   | "voiceover"
   | "music"
@@ -39,6 +40,7 @@ export interface SelectedTimelineItem {
 
 interface BottomTimelineProps {
   duration: number;
+  hasMainClip: boolean;
   currentTime: number;
   trimStart: number;
   trimEnd: number;
@@ -104,6 +106,7 @@ function assignLanes<T extends { start: number; end: number }>(
 
 export const BottomTimeline: React.FC<BottomTimelineProps> = ({
   duration,
+  hasMainClip,
   currentTime,
   trimStart,
   trimEnd,
@@ -590,22 +593,43 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
               )}
             </div>
 
-            {/* Track 3: Filmstrip Video & Trim Track */}
+            {/* Track 3: Filmstrip Video & Trim Track (Click to Select & Delete!) */}
             <div className="relative h-8 rounded-lg bg-[#191c23] border border-white/[0.06] overflow-hidden flex items-center shrink-0">
-              <div
-                style={{
-                  left: `${trimStartPct}%`,
-                  width: `${Math.max(1, trimEndPct - trimStartPct)}%`,
-                }}
-                className="absolute inset-y-0 bg-gradient-to-r from-[#232937] via-[#2b3242] to-[#232937] border-y border-white/10 grid grid-cols-10 gap-px overflow-hidden pointer-events-none"
-              >
-                {Array.from({ length: 10 }).map((_, idx) => (
-                  <div
-                    key={idx}
-                    className="h-full bg-[#1e232e]/80 border-r border-white/[0.05]"
-                  />
-                ))}
-              </div>
+              {hasMainClip ? (
+                <div
+                  data-testid="main-video-clip"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    onSelectItem({ kind: "video", id: "main_video" });
+                  }}
+                  style={{
+                    left: `${trimStartPct}%`,
+                    width: `${Math.max(1, trimEndPct - trimStartPct)}%`,
+                  }}
+                  title="Click to select main video clip (press Del to remove)"
+                  className={`absolute inset-y-0 bg-gradient-to-r from-[#232937] via-[#2b3242] to-[#232937] grid grid-cols-10 gap-px overflow-hidden cursor-pointer transition ${
+                    selectedItem?.kind === "video"
+                      ? "ring-2 ring-inset ring-[#3b93ff] border-y border-[#3b93ff]"
+                      : "border-y border-white/10 hover:border-white/30"
+                  }`}
+                >
+                  {Array.from({ length: 10 }).map((_, idx) => (
+                    <div
+                      key={idx}
+                      className="h-full bg-[#1e232e]/80 border-r border-white/[0.05]"
+                    />
+                  ))}
+                  {selectedItem?.kind === "video" && (
+                    <span className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 px-2 py-0.5 rounded bg-[#0075ff]/90 text-[9px] font-semibold text-white shadow">
+                      Main Video Selected (Del to remove)
+                    </span>
+                  )}
+                </div>
+              ) : (
+                <div className="w-full h-full flex items-center justify-center text-[10px] font-mono text-zinc-500">
+                  Main Video Clip Removed — Upload a video or press Ctrl+Z to Undo
+                </div>
+              )}
 
               {transition.intro_transition !== "none" && (
                 <span

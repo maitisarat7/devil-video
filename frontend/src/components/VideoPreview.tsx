@@ -5,6 +5,7 @@ import {
   Play,
   Repeat,
   RotateCcw,
+  RotateCw,
   SkipBack,
   SkipForward,
   Sparkles,
@@ -29,21 +30,25 @@ import type {
   WatermarkRemovalRegion,
 } from "../types/studio";
 import { formatTimecode, hexToRgba } from "../utils/time";
+import type { SelectedTimelineItem } from "./BottomTimeline";
 import type { StudioTab } from "./LeftRail";
 
 interface VideoPreviewProps {
   project: Project;
+  hasMainClip: boolean;
   localVideoUrl: string | null;
   currentTime: number;
   isPlaying: boolean;
   activeTab: StudioTab;
   toolMode: "select" | "hand";
+  selectedItem: SelectedTimelineItem | null;
   animReplayKey: number;
   previewTx: { xfade: string; key: number } | null;
   drawTool: DrawStrokeItem["tool"];
   drawColor: string;
   drawSize: number;
   drawOpacity: number;
+  onSelectItem: (item: SelectedTimelineItem | null) => void;
   onTimeUpdate: (time: number) => void;
   onPlayingChange: (playing: boolean) => void;
   onSeek: (time: number) => void;
@@ -59,10 +64,10 @@ interface VideoPreviewProps {
 
 type DragTarget =
   | { kind: "pan"; startX: number; startY: number; origX: number; origY: number }
-  | { kind: "caption" }
-  | { kind: "element"; id: string }
-  | { kind: "overlay"; id: string }
-  | { kind: "wm_cut"; id: string }
+  | { kind: "caption"; mode: "move" | "resize" | "rotate" | "ctrl"; startX: number; startY: number; origSize: number; origRot: number }
+  | { kind: "element"; id: string; mode: "move" | "resize" | "rotate" | "ctrl"; startX: number; startY: number; origW: number; origH: number; origRot: number }
+  | { kind: "overlay"; id: string; mode: "move" | "resize" | "rotate" | "ctrl"; startX: number; startY: number; origW: number; origRot: number }
+  | { kind: "wm_cut"; id: string; mode: "move" | "resize"; startX: number; startY: number; origW: number; origH: number }
   | { kind: "brand_wm" }
   | null;
 
@@ -159,19 +164,65 @@ function renderShapePattern(el: ShapeElementItem) {
   );
 }
 
+const CornerHandles: React.FC<{
+  label?: string;
+  onCornerDown: (e: React.PointerEvent) => void;
+  onRotateDown?: (e: React.PointerEvent) => void;
+}> = ({ label, onCornerDown, onRotateDown }) => (
+  <>
+    {label && (
+      <span className="pointer-events-none absolute -top-6 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded bg-[#0075ff] text-[9px] font-mono text-white whitespace-nowrap shadow">
+        {label}
+      </span>
+    )}
+    {onRotateDown && (
+      <div
+        onPointerDown={onRotateDown}
+        title="Drag to rotate angle (or hold Ctrl + drag)"
+        className="absolute -top-5 right-1 w-4 h-4 rounded-full bg-white border border-[#0075ff] text-[#0075ff] flex items-center justify-center cursor-grab shadow z-40"
+      >
+        <RotateCw className="w-2.5 h-2.5" />
+      </div>
+    )}
+    <div
+      onPointerDown={onCornerDown}
+      title="Drag corner to resize (or Ctrl + drag)"
+      className="absolute -top-1.5 -left-1.5 w-2.5 h-2.5 bg-white border border-[#0075ff] rounded-[2px] cursor-nwse-resize z-40 shadow"
+    />
+    <div
+      onPointerDown={onCornerDown}
+      title="Drag corner to resize (or Ctrl + drag)"
+      className="absolute -top-1.5 -right-1.5 w-2.5 h-2.5 bg-white border border-[#0075ff] rounded-[2px] cursor-nesw-resize z-40 shadow"
+    />
+    <div
+      onPointerDown={onCornerDown}
+      title="Drag corner to resize (or Ctrl + drag)"
+      className="absolute -bottom-1.5 -left-1.5 w-2.5 h-2.5 bg-white border border-[#0075ff] rounded-[2px] cursor-nesw-resize z-40 shadow"
+    />
+    <div
+      onPointerDown={onCornerDown}
+      title="Drag corner to resize (or Ctrl + drag)"
+      className="absolute -bottom-1.5 -right-1.5 w-2.5 h-2.5 bg-white border border-[#0075ff] rounded-[2px] cursor-nwse-resize z-40 shadow"
+    />
+  </>
+);
+
 export const VideoPreview: React.FC<VideoPreviewProps> = ({
   project,
+  hasMainClip,
   localVideoUrl,
   currentTime,
   isPlaying,
   activeTab,
   toolMode,
+  selectedItem,
   animReplayKey,
   previewTx,
   drawTool,
   drawColor,
   drawSize,
   drawOpacity,
+  onSelectItem,
   onTimeUpdate,
   onPlayingChange,
   onSeek,
@@ -191,6 +242,7 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
   const [loopTrim, setLoopTrim] = useState(true);
   const [dragTarget, setDragTarget] = useState<DragTarget>(null);
   const [activeStroke, setActiveStroke] = useState<DrawStrokeItem | null>(null);
+  const [captionSelectedOnCanvas, setCaptionSelectedOnCanvas] = useState(false);
 
   const videoSrc = useMemo(() => {
     if (localVideoUrl) return localVideoUrl;
@@ -277,7 +329,6 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
     return [Number(xPct.toFixed(1)), Number(yPct.toFixed(1))];
   };
 
-  // Drag handler for anywhere canvas positioning + mouse zoom pan
   useEffect(() => {
     if (!dragTarget) return;
 
@@ -296,38 +347,109 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
         return;
       }
 
+      const dxPx = "startX" in dragTarget ? e.clientX - dragTarget.startX : 0;
+      const dyPx = "startY" in dragTarget ? e.clientY - dragTarget.startY : 0;
       const [x, y] = toStagePct(e.clientX, e.clientY);
+
       if (dragTarget.kind === "caption") {
-        onChangeStyle({
-          ...project.subtitle_style,
-          position: "custom",
-          pos_x: x,
-          pos_y: y,
-        });
+        if (dragTarget.mode === "resize" || (dragTarget.mode === "ctrl" && e.ctrlKey)) {
+          const nextSize = Math.max(14, Math.min(72, Math.round(dragTarget.origSize + dxPx * 0.25)));
+          const nextRot = e.ctrlKey
+            ? Math.max(-180, Math.min(180, Math.round(dragTarget.origRot + dyPx * 0.6)))
+            : dragTarget.origRot;
+          onChangeStyle({
+            ...project.subtitle_style,
+            font_size: nextSize,
+            rotation: nextRot,
+          });
+        } else if (dragTarget.mode === "rotate") {
+          const nextRot = Math.max(-180, Math.min(180, Math.round(dragTarget.origRot + dxPx * 0.7)));
+          onChangeStyle({ ...project.subtitle_style, rotation: nextRot });
+        } else {
+          onChangeStyle({
+            ...project.subtitle_style,
+            position: "custom",
+            pos_x: x,
+            pos_y: y,
+          });
+        }
       } else if (dragTarget.kind === "element") {
-        onChangeElements(
-          project.elements.map((item) =>
-            item.id === dragTarget.id ? { ...item, x, y } : item
-          )
-        );
+        if (dragTarget.mode === "resize" || (dragTarget.mode === "ctrl" && e.ctrlKey)) {
+          const nextW = Math.max(4, Math.min(100, Number((dragTarget.origW + dxPx * 0.22).toFixed(1))));
+          const nextH = Math.max(4, Math.min(100, Number((dragTarget.origH + dyPx * 0.22).toFixed(1))));
+          const nextRot = e.ctrlKey
+            ? Math.max(-180, Math.min(180, Math.round(dragTarget.origRot + dxPx * 0.5)))
+            : dragTarget.origRot;
+          onChangeElements(
+            project.elements.map((item) =>
+              item.id === dragTarget.id
+                ? { ...item, width: nextW, height: nextH, rotation: nextRot }
+                : item
+            )
+          );
+        } else if (dragTarget.mode === "rotate") {
+          const nextRot = Math.max(-180, Math.min(180, Math.round(dragTarget.origRot + dxPx * 0.7)));
+          onChangeElements(
+            project.elements.map((item) =>
+              item.id === dragTarget.id ? { ...item, rotation: nextRot } : item
+            )
+          );
+        } else {
+          onChangeElements(
+            project.elements.map((item) =>
+              item.id === dragTarget.id ? { ...item, x, y } : item
+            )
+          );
+        }
       } else if (dragTarget.kind === "overlay") {
-        onChangeOverlays(
-          project.overlays.map((item) =>
-            item.id === dragTarget.id ? { ...item, x, y } : item
-          )
-        );
+        if (dragTarget.mode === "resize" || (dragTarget.mode === "ctrl" && e.ctrlKey)) {
+          const nextW = Math.max(6, Math.min(100, Number((dragTarget.origW + dxPx * 0.2).toFixed(1))));
+          const nextRot = e.ctrlKey
+            ? Math.max(-180, Math.min(180, Math.round(dragTarget.origRot + dyPx * 0.5)))
+            : dragTarget.origRot;
+          onChangeOverlays(
+            project.overlays.map((item) =>
+              item.id === dragTarget.id
+                ? { ...item, width: nextW, rotation: nextRot }
+                : item
+            )
+          );
+        } else if (dragTarget.mode === "rotate") {
+          const nextRot = Math.max(-180, Math.min(180, Math.round(dragTarget.origRot + dxPx * 0.7)));
+          onChangeOverlays(
+            project.overlays.map((item) =>
+              item.id === dragTarget.id ? { ...item, rotation: nextRot } : item
+            )
+          );
+        } else {
+          onChangeOverlays(
+            project.overlays.map((item) =>
+              item.id === dragTarget.id ? { ...item, x, y } : item
+            )
+          );
+        }
       } else if (dragTarget.kind === "wm_cut") {
-        onChangeWatermarkRemovals(
-          project.watermark_removals.map((item) =>
-            item.id === dragTarget.id
-              ? {
-                  ...item,
-                  x: Math.max(0, Math.min(98 - item.width, Number((x - item.width / 2).toFixed(1)))),
-                  y: Math.max(0, Math.min(98 - item.height, Number((y - item.height / 2).toFixed(1)))),
-                }
-              : item
-          )
-        );
+        if (dragTarget.mode === "resize") {
+          const nextW = Math.max(4, Math.min(80, Number((dragTarget.origW + dxPx * 0.2).toFixed(1))));
+          const nextH = Math.max(4, Math.min(80, Number((dragTarget.origH + dyPx * 0.2).toFixed(1))));
+          onChangeWatermarkRemovals(
+            project.watermark_removals.map((item) =>
+              item.id === dragTarget.id ? { ...item, width: nextW, height: nextH } : item
+            )
+          );
+        } else {
+          onChangeWatermarkRemovals(
+            project.watermark_removals.map((item) =>
+              item.id === dragTarget.id
+                ? {
+                    ...item,
+                    x: Math.max(0, Math.min(98 - item.width, Number((x - item.width / 2).toFixed(1)))),
+                    y: Math.max(0, Math.min(98 - item.height, Number((y - item.height / 2).toFixed(1)))),
+                  }
+                : item
+            )
+          );
+        }
       } else if (dragTarget.kind === "brand_wm") {
         onChangeBrandWatermark({ ...project.brand_watermark, x, y });
       }
@@ -452,11 +574,20 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
           style={{ aspectRatio }}
           onWheel={(e) => {
             e.preventDefault();
+            if (e.ctrlKey && (captionSelectedOnCanvas || selectedItem?.kind === "caption")) {
+              const delta = e.deltaY < 0 ? 2 : -2;
+              onChangeStyle({
+                ...style,
+                font_size: Math.max(14, Math.min(72, style.font_size + delta)),
+              });
+              return;
+            }
             const delta = e.deltaY < 0 ? 0.1 : -0.1;
             const nextZoom = Math.max(0.5, Math.min(3.0, Number((zoom + delta).toFixed(2))));
             onChangeCanvasTransform({ ...project.canvas_transform, zoom: nextZoom });
           }}
           onPointerDown={(e) => {
+            setCaptionSelectedOnCanvas(false);
             if (isDrawMode) {
               const [x, y] = toStagePct(e.clientX, e.clientY);
               setActiveStroke({
@@ -518,7 +649,20 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
             }}
             className={`w-full h-full transition-transform duration-75 ${activeTx?.cssClass ?? ""}`}
           >
-            {videoSrc ? (
+            {!hasMainClip ? (
+              <div className="w-full h-full flex flex-col items-center justify-center bg-[#0b0d12] p-6 text-center">
+                <div className="text-sm font-semibold text-zinc-400">
+                  Main Video Clip Removed
+                </div>
+                <p className="text-xs text-zinc-500 mt-1">
+                  Upload a video from the left rail or press{" "}
+                  <kbd className="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 font-mono">
+                    Ctrl+Z
+                  </kbd>{" "}
+                  to undo.
+                </p>
+              </div>
+            ) : videoSrc ? (
               <video
                 ref={videoRef}
                 src={videoSrc}
@@ -566,7 +710,7 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
                   {project.name}
                 </div>
                 <p className="text-xs text-zinc-400 mt-1 max-w-md">
-                  Drag captions, shapes, overlays, or watermark cuts anywhere. Scroll mouse wheel to zoom & drag to pan.
+                  Click any caption/shape/overlay for corner resize & angle handles, or hold Ctrl + drag to scale & rotate.
                 </p>
                 <div className="mt-3 font-mono text-xl font-semibold text-[#3b93ff] tabular-nums">
                   {formatTimecode(currentTime)}
@@ -575,7 +719,7 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
             )}
           </div>
 
-          {/* Overlays Layer (Vignettes, Badges, Images) */}
+          {/* Overlays Layer (with Corner Resize & Angle Handles!) */}
           {visibleOverlays.map((ov) => {
             if (ov.kind === "vignette") {
               return (
@@ -590,23 +734,65 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
                 />
               );
             }
+            const isSel = selectedItem?.kind === "overlay" && selectedItem?.id === ov.id;
+            const rot = ov.rotation ?? 0;
             return (
               <div
                 key={ov.id}
                 onPointerDown={(e) => {
                   if (isDrawMode) return;
                   e.stopPropagation();
-                  setDragTarget({ kind: "overlay", id: ov.id });
+                  onSelectItem({ kind: "overlay", id: ov.id });
+                  setDragTarget({
+                    kind: "overlay",
+                    id: ov.id,
+                    mode: e.ctrlKey ? "ctrl" : "move",
+                    startX: e.clientX,
+                    startY: e.clientY,
+                    origW: ov.width,
+                    origRot: rot,
+                  });
                 }}
                 style={{
                   left: `${ov.x}%`,
                   top: `${ov.y}%`,
                   opacity: ov.opacity,
-                  transform: "translate(-50%, -50%)",
+                  transform: `translate(-50%, -50%) rotate(${rot}deg)`,
                 }}
-                title="Drag overlay anywhere on canvas"
-                className="absolute z-20 cursor-move select-none"
+                title="Drag to move • Drag corner or Ctrl+drag to resize & rotate"
+                className={`absolute z-20 cursor-move select-none p-1 ${
+                  isSel ? "border border-[#3b93ff] rounded" : "hover:border hover:border-white/30 rounded"
+                }`}
               >
+                {isSel && (
+                  <CornerHandles
+                    label={`W ${Math.round(ov.width)}% • ${rot}°`}
+                    onCornerDown={(e) => {
+                      e.stopPropagation();
+                      setDragTarget({
+                        kind: "overlay",
+                        id: ov.id,
+                        mode: "resize",
+                        startX: e.clientX,
+                        startY: e.clientY,
+                        origW: ov.width,
+                        origRot: rot,
+                      });
+                    }}
+                    onRotateDown={(e) => {
+                      e.stopPropagation();
+                      setDragTarget({
+                        kind: "overlay",
+                        id: ov.id,
+                        mode: "rotate",
+                        startX: e.clientX,
+                        startY: e.clientY,
+                        origW: ov.width,
+                        origRot: rot,
+                      });
+                    }}
+                  />
+                )}
                 {ov.kind === "image" && (ov.localUrl || ov.filename) ? (
                   <img
                     src={ov.localUrl || `/api/media/uploads/${encodeURIComponent(ov.filename)}`}
@@ -619,8 +805,9 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
                     style={{
                       backgroundColor: ov.bg_color,
                       color: ov.text_color,
+                      fontSize: `${Math.max(10, Math.round(ov.width * 0.62))}px`,
                     }}
-                    className="px-2.5 py-1 rounded-md text-[11px] font-bold tracking-wide shadow-lg border border-white/15 whitespace-nowrap"
+                    className="px-2.5 py-1 rounded-md font-bold tracking-wide shadow-lg border border-white/15 whitespace-nowrap block"
                   >
                     {ov.label}
                   </span>
@@ -629,31 +816,77 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
             );
           })}
 
-          {/* Shape Elements & Patterns Layer */}
-          {visibleElements.map((el) => (
-            <div
-              key={el.id}
-              onPointerDown={(e) => {
-                if (isDrawMode) return;
-                e.stopPropagation();
-                setDragTarget({ kind: "element", id: el.id });
-              }}
-              style={{
-                left: `${el.x}%`,
-                top: `${el.y}%`,
-                width: `${el.width}%`,
-                height: `${el.height}%`,
-                opacity: el.opacity,
-                transform: `translate(-50%, -50%) rotate(${el.rotation}deg)`,
-              }}
-              title="Drag element anywhere on canvas"
-              className="absolute z-10 cursor-move"
-            >
-              {renderShapePattern(el)}
-            </div>
-          ))}
+          {/* Shape Elements & Patterns Layer (with Corner Resize & Angle Handles!) */}
+          {visibleElements.map((el) => {
+            const isSel = selectedItem?.kind === "element" && selectedItem?.id === el.id;
+            return (
+              <div
+                key={el.id}
+                onPointerDown={(e) => {
+                  if (isDrawMode) return;
+                  e.stopPropagation();
+                  onSelectItem({ kind: "element", id: el.id });
+                  setDragTarget({
+                    kind: "element",
+                    id: el.id,
+                    mode: e.ctrlKey ? "ctrl" : "move",
+                    startX: e.clientX,
+                    startY: e.clientY,
+                    origW: el.width,
+                    origH: el.height,
+                    origRot: el.rotation,
+                  });
+                }}
+                style={{
+                  left: `${el.x}%`,
+                  top: `${el.y}%`,
+                  width: `${el.width}%`,
+                  height: `${el.height}%`,
+                  opacity: el.opacity,
+                  transform: `translate(-50%, -50%) rotate(${el.rotation}deg)`,
+                }}
+                title="Drag to move • Drag corner or Ctrl+drag to resize & rotate"
+                className={`absolute z-10 cursor-move ${
+                  isSel ? "border border-[#3b93ff]" : "hover:border hover:border-white/25"
+                }`}
+              >
+                {isSel && (
+                  <CornerHandles
+                    label={`${Math.round(el.width)}%×${Math.round(el.height)}% • ${Math.round(el.rotation)}°`}
+                    onCornerDown={(e) => {
+                      e.stopPropagation();
+                      setDragTarget({
+                        kind: "element",
+                        id: el.id,
+                        mode: "resize",
+                        startX: e.clientX,
+                        startY: e.clientY,
+                        origW: el.width,
+                        origH: el.height,
+                        origRot: el.rotation,
+                      });
+                    }}
+                    onRotateDown={(e) => {
+                      e.stopPropagation();
+                      setDragTarget({
+                        kind: "element",
+                        id: el.id,
+                        mode: "rotate",
+                        startX: e.clientX,
+                        startY: e.clientY,
+                        origW: el.width,
+                        origH: el.height,
+                        origRot: el.rotation,
+                      });
+                    }}
+                  />
+                )}
+                {renderShapePattern(el)}
+              </div>
+            );
+          })}
 
-          {/* Canvas Drawing SVG Layer (#5) */}
+          {/* Canvas Drawing SVG Layer */}
           <svg
             viewBox="0 0 100 100"
             preserveAspectRatio="none"
@@ -724,7 +957,7 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
             })}
           </svg>
 
-          {/* Watermark Removal Cut Boxes (#10) */}
+          {/* Watermark Removal Cut Boxes (with corner resize!) */}
           {project.watermark_removals
             .filter((wm) => wm.enabled)
             .map((wm, idx) => (
@@ -733,7 +966,15 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
                 onPointerDown={(e) => {
                   if (isDrawMode) return;
                   e.stopPropagation();
-                  setDragTarget({ kind: "wm_cut", id: wm.id });
+                  setDragTarget({
+                    kind: "wm_cut",
+                    id: wm.id,
+                    mode: "move",
+                    startX: e.clientX,
+                    startY: e.clientY,
+                    origW: wm.width,
+                    origH: wm.height,
+                  });
                 }}
                 style={{
                   left: `${wm.x}%`,
@@ -744,12 +985,27 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
                   backgroundColor:
                     wm.mode === "fill" ? "rgba(0,0,0,0.88)" : "rgba(255,255,255,0.08)",
                 }}
-                title="Drag over watermark to remove via FFmpeg delogo"
+                title="Drag over watermark or resize corners"
                 className="absolute z-30 border border-dashed border-emerald-400 rounded cursor-move flex items-center justify-center"
               >
                 <span className="text-[9px] font-mono bg-emerald-950/90 text-emerald-200 px-1 rounded">
                   WM CUT #{idx + 1}
                 </span>
+                <div
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    setDragTarget({
+                      kind: "wm_cut",
+                      id: wm.id,
+                      mode: "resize",
+                      startX: e.clientX,
+                      startY: e.clientY,
+                      origW: wm.width,
+                      origH: wm.height,
+                    });
+                  }}
+                  className="absolute -bottom-1.5 -right-1.5 w-2.5 h-2.5 bg-emerald-400 border border-black rounded-[2px] cursor-nwse-resize"
+                />
               </div>
             ))}
 
@@ -773,13 +1029,22 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
             </div>
           )}
 
-          {/* Live Synced Draggable Subtitle Overlay (supports stacked overlapping captions!) */}
+          {/* Live Synced Draggable, Corner-Resizable & Angle-Adjustable Subtitle Overlay */}
           {activeCaptions.length > 0 && (
             <div
               onPointerDown={(e) => {
                 if (isDrawMode) return;
                 e.stopPropagation();
-                setDragTarget({ kind: "caption" });
+                setCaptionSelectedOnCanvas(true);
+                onSelectItem({ kind: "caption", id: activeCaptions[0].id });
+                setDragTarget({
+                  kind: "caption",
+                  mode: e.ctrlKey ? "ctrl" : "move",
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  origSize: style.font_size,
+                  origRot: style.rotation ?? 0,
+                });
               }}
               style={{
                 left: style.position === "custom" ? `${style.pos_x}%` : "50%",
@@ -793,14 +1058,47 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
                     : undefined,
                 bottom:
                   style.position === "bottom" ? `${scaledMarginV}px` : undefined,
-                transform:
+                transform: `${
                   style.position === "custom" || style.position === "center"
                     ? "translate(-50%, -50%)"
-                    : "translateX(-50%)",
+                    : "translateX(-50%)"
+                } rotate(${style.rotation ?? 0}deg)`,
               }}
-              title="Drag subtitle anywhere on canvas"
-              className="absolute z-30 max-w-[90%] cursor-move flex flex-col items-center gap-1.5"
+              title="Click to show resize/angle border • Drag corners or hold Ctrl+drag to resize & angle"
+              className={`absolute z-30 max-w-[90%] cursor-move flex flex-col items-center gap-1.5 p-1 rounded ${
+                captionSelectedOnCanvas || selectedItem?.kind === "caption"
+                  ? "border border-[#3b93ff]"
+                  : "hover:border hover:border-white/25"
+              }`}
             >
+              {(captionSelectedOnCanvas || selectedItem?.kind === "caption") && (
+                <CornerHandles
+                  label={`${style.font_size}px • ${style.rotation ?? 0}°`}
+                  onCornerDown={(e) => {
+                    e.stopPropagation();
+                    setDragTarget({
+                      kind: "caption",
+                      mode: "resize",
+                      startX: e.clientX,
+                      startY: e.clientY,
+                      origSize: style.font_size,
+                      origRot: style.rotation ?? 0,
+                    });
+                  }}
+                  onRotateDown={(e) => {
+                    e.stopPropagation();
+                    setDragTarget({
+                      kind: "caption",
+                      mode: "rotate",
+                      startX: e.clientX,
+                      startY: e.clientY,
+                      origSize: style.font_size,
+                      origRot: style.rotation ?? 0,
+                    });
+                  }}
+                />
+              )}
+
               {activeCaptions.map((cap) => (
                 <div
                   key={`${cap.id}-${style.animation}-${animReplayKey}`}
@@ -844,7 +1142,6 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
             <span className="hidden sm:inline">Loop</span>
           </button>
 
-          {/* Zoom HUD */}
           <div className="hidden md:flex items-center gap-1 bg-[#171a20] border border-white/[0.06] rounded-md px-1.5 py-0.5 text-[10px] font-mono text-zinc-300">
             <button
               type="button"

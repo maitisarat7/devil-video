@@ -45,6 +45,7 @@ import type {
   WhisperModelSize,
 } from "./types/studio";
 import { createOfflineDemoProject } from "./utils/time";
+import { exportProjectInBrowser } from "./utils/clientExport";
 
 interface ToastMessage {
   kind: "error" | "success";
@@ -109,6 +110,8 @@ export function App() {
   const [drawOpacity, setDrawOpacity] = useState(0.95);
 
   const [isBusy, setIsBusy] = useState<string | null>(null);
+  const [exportProgress, setExportProgress] = useState<number | null>(null);
+  const [hasMainClip, setHasMainClip] = useState(true);
   const [lastExport, setLastExport] = useState<ExportResult | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
@@ -261,6 +264,7 @@ export function App() {
       const previous = h[h.length - 1];
       setFuture((f) => [project, ...f]);
       setProject(previous);
+      setHasMainClip(Boolean(previous.active_filename || previous.is_demo));
       scheduleSave(previous.id, fullPatch(previous));
       return h.slice(0, -1);
     });
@@ -272,6 +276,7 @@ export function App() {
       const next = f[0];
       setHistory((h) => [...h, project]);
       setProject(next);
+      setHasMainClip(Boolean(next.active_filename || next.is_demo));
       scheduleSave(next.id, fullPatch(next));
       return f.slice(1);
     });
@@ -532,6 +537,22 @@ export function App() {
 
   const handleDeleteSelected = useCallback(() => {
     if (!selectedItem) return;
+    if (selectedItem.kind === "video") {
+      setIsPlaying(false);
+      setLocalVideoUrl(null);
+      setHasMainClip(false);
+      pushEdit(
+        (p) => ({
+          ...p,
+          active_filename: "",
+          is_demo: false,
+        }),
+        (n) => ({ name: n.name })
+      );
+      setSelectedItem(null);
+      showToast("success", "Removed main video clip (press Ctrl+Z to undo).");
+      return;
+    }
     if (selectedItem.kind === "caption") {
       handleChangeCaptions(
         project.captions.filter((c) => c.id !== selectedItem.id)
@@ -686,6 +707,7 @@ export function App() {
       setLocalVideoUrl(null);
       setIsPlaying(false);
       setProject(loaded);
+      setHasMainClip(Boolean(loaded.active_filename || loaded.is_demo));
       setHistory([]);
       setFuture([]);
       setSelectedItem(null);
@@ -732,6 +754,7 @@ export function App() {
       const created = await uploadProjectVideo(file);
       setLocalVideoUrl(null);
       setProject(created);
+      setHasMainClip(true);
       setHistory([]);
       setFuture([]);
       setSelectedItem(null);
@@ -762,6 +785,7 @@ export function App() {
       const demo = await createDemoProject();
       setLocalVideoUrl(null);
       setProject(demo);
+      setHasMainClip(true);
       setHistory([]);
       setFuture([]);
       setSelectedItem(null);
@@ -1035,15 +1059,39 @@ export function App() {
   }): Promise<ExportResult | null> => {
     try {
       setIsBusy("export");
-      const result = await exportProjectMp4(project.id, opts);
+      setExportProgress(5);
+      if (backendOnline && project.active_filename && capabilities?.ffmpeg) {
+        const result = await exportProjectMp4(project.id, opts);
+        setLastExport(result);
+        showToast("success", `Exported ${result.mp4_filename} to outputs/`);
+        return result;
+      }
+
+      const clientOut = await exportProjectInBrowser(
+        project,
+        localVideoUrl,
+        {
+          burn_subtitles: opts.burn_subtitles,
+          include_srt: opts.include_srt,
+        },
+        (pct) => setExportProgress(pct)
+      );
+      const result: ExportResult = {
+        project_id: project.id,
+        mp4_filename: clientOut.videoFilename,
+        mp4_url: clientOut.videoUrl,
+        srt_filename: clientOut.srtFilename,
+        srt_url: clientOut.srtUrl,
+      };
       setLastExport(result);
-      showToast("success", `Exported ${result.mp4_filename} to outputs/`);
+      showToast("success", `Exported ${clientOut.videoFilename} ready to download!`);
       return result;
     } catch (err) {
       showToast("error", (err as Error).message);
       return null;
     } finally {
       setIsBusy(null);
+      setExportProgress(null);
     }
   };
 
@@ -1087,6 +1135,7 @@ export function App() {
         capabilities={capabilities}
         backendOnline={backendOnline}
         isBusy={isBusy}
+        exportProgress={exportProgress}
         lastExport={lastExport}
         toolMode={toolMode}
         canUndo={history.length > 0}
@@ -1095,6 +1144,7 @@ export function App() {
         onUndo={handleUndo}
         onRedo={handleRedo}
         onOpenShortcuts={() => setShowShortcuts(true)}
+        onChangeStyle={handleChangeStyle}
         onSelectProject={handleSelectProject}
         onUploadFile={handleUploadFile}
         onCreateDemo={handleCreateDemo}
@@ -1174,17 +1224,20 @@ export function App() {
         <main className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
           <VideoPreview
             project={project}
+            hasMainClip={hasMainClip}
             localVideoUrl={localVideoUrl}
             currentTime={currentTime}
             isPlaying={isPlaying}
             activeTab={activeTab}
             toolMode={toolMode}
+            selectedItem={selectedItem}
             animReplayKey={animReplayKey}
             previewTx={previewTx}
             drawTool={drawTool}
             drawColor={drawColor}
             drawSize={drawSize}
             drawOpacity={drawOpacity}
+            onSelectItem={setSelectedItem}
             onTimeUpdate={setCurrentTime}
             onPlayingChange={setIsPlaying}
             onSeek={handleSeek}
@@ -1200,6 +1253,7 @@ export function App() {
 
           <BottomTimeline
             duration={project.metadata.duration}
+            hasMainClip={hasMainClip}
             currentTime={currentTime}
             trimStart={project.trim_start}
             trimEnd={project.trim_end}

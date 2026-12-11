@@ -24,6 +24,8 @@ import type {
   ExportResult,
   Project,
   ProjectSummary,
+  SubtitlePosition,
+  SubtitleStyle,
 } from "../types/studio";
 import { buildSrtContent, formatTimecode } from "../utils/time";
 
@@ -33,6 +35,7 @@ interface TopBarProps {
   capabilities: Capabilities | null;
   backendOnline: boolean;
   isBusy: string | null;
+  exportProgress: number | null;
   lastExport: ExportResult | null;
   toolMode: "select" | "hand";
   canUndo: boolean;
@@ -41,6 +44,7 @@ interface TopBarProps {
   onUndo: () => void;
   onRedo: () => void;
   onOpenShortcuts: () => void;
+  onChangeStyle: (style: SubtitleStyle) => void;
   onSelectProject: (projectId: string) => void;
   onUploadFile: (file: File) => void;
   onCreateDemo: () => void;
@@ -60,6 +64,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   capabilities,
   backendOnline,
   isBusy,
+  exportProgress,
   lastExport,
   toolMode,
   canUndo,
@@ -68,6 +73,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onUndo,
   onRedo,
   onOpenShortcuts,
+  onChangeStyle,
   onSelectProject,
   onUploadFile,
   onCreateDemo,
@@ -89,6 +95,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   const [burnSubtitles, setBurnSubtitles] = useState(true);
   const [normalizeAudio, setNormalizeAudio] = useState(project.normalize_audio);
   const [includeSrt, setIncludeSrt] = useState(true);
+
+  const style = project.subtitle_style;
 
   const commitName = () => {
     setEditingName(false);
@@ -123,9 +131,9 @@ export const TopBar: React.FC<TopBarProps> = ({
   };
 
   return (
-    <header className="h-12 shrink-0 border-b border-white/[0.07] bg-[#14161b] px-3 flex items-center justify-between gap-3 relative z-30">
+    <header className="h-12 shrink-0 border-b border-white/[0.07] bg-[#14161b] px-3 flex items-center justify-between gap-2 relative z-30">
       {/* Left: Prism Logo + Project Title & Switcher */}
-      <div className="flex items-center gap-3 min-w-0">
+      <div className="flex items-center gap-2 min-w-0">
         <div
           className="w-8 h-8 rounded-lg bg-gradient-to-br from-cyan-400 via-sky-500 to-blue-600 flex items-center justify-center shadow-md shadow-sky-950/50 shrink-0"
           title="Devil Video (DV)"
@@ -147,7 +155,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   setEditingName(false);
                 }
               }}
-              className="bg-[#1c1f26] border border-[#0075ff] rounded-md px-2 py-1 text-xs font-medium text-white outline-none w-48"
+              className="bg-[#1c1f26] border border-[#0075ff] rounded-md px-2 py-1 text-xs font-medium text-white outline-none w-44"
             />
           ) : (
             <button
@@ -157,7 +165,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 setEditingName(true);
               }}
               title="Click to rename project"
-              className="text-xs sm:text-[13px] font-medium text-zinc-200 hover:text-white truncate max-w-[200px] px-1.5 py-1 rounded-md hover:bg-white/5 transition"
+              className="text-xs font-medium text-zinc-200 hover:text-white truncate max-w-[140px] px-1.5 py-1 rounded-md hover:bg-white/5 transition"
             >
               {project.name}
             </button>
@@ -220,8 +228,8 @@ export const TopBar: React.FC<TopBarProps> = ({
         </div>
       </div>
 
-      {/* Center: Tool Toggle + Undo/Redo */}
-      <div className="flex items-center gap-2">
+      {/* Center: Tool Toggle, Undo/Redo, Shortcuts & Quick Color / Transparency / Position Bar (#4) */}
+      <div className="flex items-center gap-1.5">
         <div className="hidden sm:flex items-center bg-[#1c1f26] border border-white/[0.06] rounded-lg p-0.5">
           <button
             type="button"
@@ -231,7 +239,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 ? "bg-[#2a2f3a] text-white shadow-sm"
                 : "text-zinc-400 hover:text-zinc-200"
             }`}
-            title="Select / Trim Tool"
+            title="Select / Resize / Move Tool"
           >
             <MousePointer2 className="w-3.5 h-3.5" />
           </button>
@@ -243,7 +251,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 ? "bg-[#2a2f3a] text-white shadow-sm"
                 : "text-zinc-400 hover:text-zinc-200"
             }`}
-            title="Scrub / Pan Tool"
+            title="Pan Zoomed Video Tool"
           >
             <Hand className="w-3.5 h-3.5" />
           </button>
@@ -255,7 +263,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             onClick={onUndo}
             disabled={!canUndo}
             className="p-1.5 rounded-md text-zinc-400 hover:text-white hover:bg-white/5 disabled:opacity-30 transition"
-            title="Undo"
+            title="Undo (Ctrl+Z)"
           >
             <Undo2 className="w-3.5 h-3.5" />
           </button>
@@ -278,7 +286,104 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
         </div>
 
-        <div className="h-4 w-px bg-white/10 hidden md:block mx-1" />
+        {/* Top Bar Quick Color, Transparency & Position Controls (#4) */}
+        <div
+          data-testid="topbar-color-controls"
+          className="hidden lg:flex items-center gap-1.5 bg-[#1c1f26] border border-white/[0.08] rounded-lg px-2 py-1 text-[10px]"
+        >
+          <label className="flex items-center gap-1 cursor-pointer" title="Text Color">
+            <span className="text-zinc-400">Text</span>
+            <input
+              type="color"
+              aria-label="Topbar Text Color"
+              value={style.text_color}
+              onChange={(e) =>
+                onChangeStyle({ ...style, text_color: e.target.value })
+              }
+              className="w-4 h-4 rounded bg-transparent border-0 cursor-pointer"
+            />
+          </label>
+
+          <div className="h-3.5 w-px bg-white/10" />
+
+          <label className="flex items-center gap-1 cursor-pointer" title="Background Box Color">
+            <span className="text-zinc-400">BG</span>
+            <input
+              type="color"
+              aria-label="Topbar Box Color"
+              value={style.bg_color}
+              onChange={(e) =>
+                onChangeStyle({ ...style, bg_color: e.target.value })
+              }
+              className="w-4 h-4 rounded bg-transparent border-0 cursor-pointer"
+            />
+          </label>
+
+          <button
+            type="button"
+            onClick={() =>
+              onChangeStyle({
+                ...style,
+                bg_opacity: style.bg_opacity <= 0.05 ? 0.72 : 0,
+              })
+            }
+            title="Toggle transparent background"
+            className={`px-1.5 py-0.5 rounded font-mono transition ${
+              style.bg_opacity <= 0.05
+                ? "bg-sky-500/25 text-sky-300 border border-sky-400/40"
+                : "bg-[#111317] text-zinc-300 hover:text-white"
+            }`}
+          >
+            {style.bg_opacity <= 0.05
+              ? "Transparent"
+              : `${Math.round(style.bg_opacity * 100)}%`}
+          </button>
+
+          <input
+            type="range"
+            aria-label="Topbar Transparency"
+            min={0}
+            max={1}
+            step={0.05}
+            value={style.bg_opacity}
+            onChange={(e) =>
+              onChangeStyle({
+                ...style,
+                bg_opacity: parseFloat(e.target.value),
+              })
+            }
+            className="w-12 accent-[#0075ff]"
+          />
+
+          <div className="h-3.5 w-px bg-white/10" />
+
+          <select
+            aria-label="Topbar Position"
+            value={style.position}
+            onChange={(e) => {
+              const pos = e.target.value as SubtitlePosition;
+              onChangeStyle({
+                ...style,
+                position: pos,
+                pos_x: pos === "custom" ? style.pos_x : 50,
+                pos_y:
+                  pos === "top"
+                    ? 14
+                    : pos === "center"
+                    ? 50
+                    : pos === "bottom"
+                    ? 86
+                    : style.pos_y,
+              });
+            }}
+            className="bg-[#111317] border border-white/10 rounded px-1.5 py-0.5 text-[10px] text-zinc-200 outline-none"
+          >
+            <option value="top">Top</option>
+            <option value="center">Center</option>
+            <option value="bottom">Bottom</option>
+            <option value="custom">Free Pos</option>
+          </select>
+        </div>
 
         {/* Auto-Remove Silence */}
         <div className="relative">
@@ -296,8 +401,8 @@ export const TopBar: React.FC<TopBarProps> = ({
             ) : (
               <Scissors className="w-3.5 h-3.5 text-emerald-400" />
             )}
-            <span className="hidden md:inline">Auto-Remove Silence</span>
-            <span className="md:hidden">Silence Cut</span>
+            <span className="hidden xl:inline">Auto-Remove Silence</span>
+            <span className="xl:hidden">Silence</span>
           </button>
 
           {showSilenceModal && (
@@ -377,9 +482,9 @@ export const TopBar: React.FC<TopBarProps> = ({
         )}
       </div>
 
-      {/* Right: Status Pills + Upload + Export */}
+      {/* Right: Upload + Always-Working Export Button (#2) */}
       <div className="flex items-center gap-2 shrink-0">
-        <div className="hidden xl:flex items-center gap-1.5 text-[11px]">
+        <div className="hidden 2xl:flex items-center gap-1.5 text-[11px]">
           <span
             className={`px-2 py-0.5 rounded-full border flex items-center gap-1.5 ${
               backendOnline
@@ -392,13 +497,8 @@ export const TopBar: React.FC<TopBarProps> = ({
                 backendOnline ? "bg-emerald-400" : "bg-amber-400"
               }`}
             />
-            {backendOnline ? "Local AI Ready" : "Demo Mode"}
+            {backendOnline ? "Local AI Ready" : "Browser Studio"}
           </span>
-          {capabilities && (
-            <span className="px-2 py-0.5 rounded-full bg-[#1c1f26] border border-white/[0.07] text-zinc-400">
-              {capabilities.ffmpeg ? "FFmpeg OK" : "FFmpeg Missing"}
-            </span>
-          )}
         </div>
 
         <input
@@ -449,7 +549,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2 text-xs font-semibold text-white">
                   <Film className="w-4 h-4 text-[#0075ff]" />
-                  Export MP4 & .SRT
+                  Export Video & .SRT
                 </div>
                 <button
                   type="button"
@@ -468,9 +568,18 @@ export const TopBar: React.FC<TopBarProps> = ({
                 </span>
               </div>
 
+              <div className="text-[10px] text-zinc-400">
+                Engine:{" "}
+                <span className="text-sky-300 font-medium">
+                  {backendOnline && project.active_filename && capabilities?.ffmpeg
+                    ? "FFmpeg H.264 MP4 + libass"
+                    : "Browser Canvas Video Exporter"}
+                </span>
+              </div>
+
               <div className="space-y-2 text-xs text-zinc-200">
                 <label className="flex items-center justify-between cursor-pointer">
-                  <span>Burn styled subtitles (libass)</span>
+                  <span>Burn styled subtitles</span>
                   <input
                     type="checkbox"
                     checked={burnSubtitles}
@@ -491,7 +600,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   />
                 </label>
                 <label className="flex items-center justify-between cursor-pointer">
-                  <span>Save .SRT alongside MP4</span>
+                  <span>Include .SRT subtitle file</span>
                   <input
                     type="checkbox"
                     checked={includeSrt}
@@ -500,6 +609,21 @@ export const TopBar: React.FC<TopBarProps> = ({
                   />
                 </label>
               </div>
+
+              {exportProgress !== null && (
+                <div className="space-y-1">
+                  <div className="flex justify-between text-[10px] font-mono text-sky-300">
+                    <span>Rendering frames...</span>
+                    <span>{exportProgress}%</span>
+                  </div>
+                  <div className="h-1.5 rounded-full bg-zinc-800 overflow-hidden">
+                    <div
+                      style={{ width: `${exportProgress}%` }}
+                      className="h-full bg-[#0075ff] transition-all"
+                    />
+                  </div>
+                </div>
+              )}
 
               <div className="flex gap-2 pt-1">
                 <button
@@ -519,9 +643,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                       include_srt: includeSrt,
                     });
                   }}
-                  disabled={
-                    !backendOnline || !project.active_filename || isBusy === "export"
-                  }
+                  disabled={isBusy === "export"}
                   className="flex-1 py-2 rounded-lg bg-[#0075ff] hover:bg-[#1a84ff] disabled:bg-[#232732] disabled:text-zinc-500 text-xs font-semibold text-white flex items-center justify-center gap-1.5 transition"
                 >
                   {isBusy === "export" ? (
@@ -532,7 +654,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   ) : (
                     <>
                       <FolderOpen className="w-3.5 h-3.5" />
-                      Export MP4
+                      Export Video
                     </>
                   )}
                 </button>
@@ -549,7 +671,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                       download={lastExport.mp4_filename}
                       className="text-white underline hover:text-emerald-200"
                     >
-                      Download MP4
+                      Download Video
                     </a>
                     {lastExport.srt_url && (
                       <a
