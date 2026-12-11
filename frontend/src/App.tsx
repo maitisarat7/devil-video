@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, Keyboard, X } from "lucide-react";
 import {
+  createBlankBackendProject,
   createDemoProject,
   deleteVoiceover,
   exportProjectMp4,
@@ -22,6 +23,7 @@ import {
 } from "./components/BottomTimeline";
 import { InspectorPanel } from "./components/InspectorPanel";
 import { LeftRail, type StudioTab } from "./components/LeftRail";
+import { NewProjectModal } from "./components/NewProjectModal";
 import { TopBar } from "./components/TopBar";
 import { VideoPreview } from "./components/VideoPreview";
 import { VOICE_CATALOG, type StudioTemplate } from "./data/catalog";
@@ -40,11 +42,12 @@ import type {
   ShapeElementItem,
   SubtitleStyle,
   TransitionConfig,
+  VideoClipItem,
   VoiceoverTrackItem,
   WatermarkRemovalRegion,
   WhisperModelSize,
 } from "./types/studio";
-import { createOfflineDemoProject } from "./utils/time";
+import { createBlankProject, createOfflineDemoProject } from "./utils/time";
 import { exportProjectInBrowser } from "./utils/clientExport";
 
 interface ToastMessage {
@@ -70,6 +73,8 @@ const SHORTCUTS_LIST = [
   { keys: "Ctrl + Y / Shift+Z", desc: "Redo edit" },
   { keys: "S", desc: "Split caption at playhead" },
   { keys: "I / O", desc: "Set Trim In / Trim Out at playhead" },
+  { keys: "Ctrl + + / - / 0", desc: "Zoom In / Out / Fit Timeline (or Wheel)" },
+  { keys: "Ctrl + S", desc: "Save local project snapshot (blocks browser save)" },
   { keys: "← / →", desc: "Seek -0.5s / +0.5s (Shift for ±2s)" },
   { keys: "Esc / ?", desc: "Clear selection / Toggle Shortcuts" },
 ];
@@ -92,11 +97,13 @@ export function App() {
   const [localVideoUrl, setLocalVideoUrl] = useState<string | null>(null);
   const [currentTime, setCurrentTime] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [timelineZoom, setTimelineZoom] = useState(1);
   const [selectedItem, setSelectedItem] = useState<SelectedTimelineItem | null>(
     null
   );
   const [clipboard, setClipboard] = useState<ClipboardItem>(null);
   const [showShortcuts, setShowShortcuts] = useState(false);
+  const [showNewProjectModal, setShowNewProjectModal] = useState(false);
 
   const [animReplayKey, setAnimReplayKey] = useState(0);
   const [previewTx, setPreviewTx] = useState<{
@@ -116,6 +123,7 @@ export function App() {
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
   const quickUploadRef = useRef<HTMLInputElement>(null);
+  const appendVideoRef = useRef<HTMLInputElement>(null);
   const saveTimerRef = useRef<number | null>(null);
   const musicAudioRef = useRef<HTMLAudioElement | null>(null);
 
@@ -186,8 +194,23 @@ export function App() {
         if (list.length > 0) {
           const latest = await fetchProject(list[0].id);
           if (!cancelled) {
-            setProject(latest);
-            setCurrentTime(latest.trim_start || 0);
+            const normalized = latest.clips?.length
+              ? latest
+              : {
+                  ...latest,
+                  clips: [
+                    {
+                      id: "clip-1",
+                      label: latest.name || "Clip 1",
+                      filename: latest.active_filename || "",
+                      start: 0,
+                      duration: latest.metadata.duration || 5,
+                      bg_color: "#161d2b",
+                    },
+                  ],
+                };
+            setProject(normalized);
+            setCurrentTime(normalized.trim_start || 0);
           }
         } else {
           const demo = await createDemoProject();
@@ -249,6 +272,7 @@ export function App() {
     transition: p.transition,
     canvas_transform: p.canvas_transform,
     captions: p.captions,
+    clips: p.clips,
     voiceovers: p.voiceovers,
     music_tracks: p.music_tracks,
     elements: p.elements,
@@ -264,7 +288,7 @@ export function App() {
       const previous = h[h.length - 1];
       setFuture((f) => [project, ...f]);
       setProject(previous);
-      setHasMainClip(Boolean(previous.active_filename || previous.is_demo));
+      setHasMainClip(previous.clips.length > 0 || Boolean(previous.active_filename || previous.is_demo));
       scheduleSave(previous.id, fullPatch(previous));
       return h.slice(0, -1);
     });
@@ -276,7 +300,7 @@ export function App() {
       const next = f[0];
       setHistory((h) => [...h, project]);
       setProject(next);
-      setHasMainClip(Boolean(next.active_filename || next.is_demo));
+      setHasMainClip(next.clips.length > 0 || Boolean(next.active_filename || next.is_demo));
       scheduleSave(next.id, fullPatch(next));
       return f.slice(1);
     });
@@ -535,22 +559,136 @@ export function App() {
     pasteClipboardItem(clip, baseStart + 0.4);
   }, [buildClipboardFromSelected, currentTime, pasteClipboardItem]);
 
+  const SLIDE_COLORS = ["#161d2b", "#1d182b", "#142422", "#261b18", "#1a2232"];
+
+  const handleAddSlide5s = useCallback(() => {
+    pushEdit(
+      (prev) => {
+        let cursor = 0;
+        const rippled = prev.clips.map((c) => {
+          const item = { ...c, start: Number(cursor.toFixed(2)) };
+          cursor += c.duration;
+          return item;
+        });
+        const newSlide: VideoClipItem = {
+          id: `clip-${Date.now()}`,
+          label: `Slide ${rippled.length + 1} (5s)`,
+          filename: "",
+          start: Number(cursor.toFixed(2)),
+          duration: 5.0,
+          bg_color: SLIDE_COLORS[rippled.length % SLIDE_COLORS.length],
+        };
+        const nextClips = [...rippled, newSlide];
+        const totalDur = Number((cursor + 5.0).toFixed(2));
+        return {
+          ...prev,
+          clips: nextClips,
+          trim_end: totalDur,
+          metadata: { ...prev.metadata, duration: totalDur },
+        };
+      },
+      (next) => ({
+        clips: next.clips,
+        trim_end: next.trim_end,
+      })
+    );
+    setHasMainClip(true);
+    showToast("success", "Added 5 sec slide to timeline!");
+  }, [pushEdit, showToast]);
+
+  const handleAppendVideoFile = useCallback(
+    async (file: File) => {
+      const objUrl = URL.createObjectURL(file);
+      const probedDur = await new Promise<number>((resolve) => {
+        const v = document.createElement("video");
+        v.preload = "metadata";
+        v.src = objUrl;
+        v.onloadedmetadata = () =>
+          resolve(v.duration && Number.isFinite(v.duration) ? Number(v.duration.toFixed(2)) : 5.0);
+        v.onerror = () => resolve(5.0);
+      });
+
+      let serverFilename = "";
+      if (backendOnline && project.id !== "local_demo") {
+        try {
+          const uploaded = await uploadProjectAsset(project.id, file);
+          serverFilename = uploaded.filename;
+        } catch {
+          // keep localUrl fallback
+        }
+      }
+
+      pushEdit(
+        (prev) => {
+          let cursor = 0;
+          const rippled = prev.clips.map((c) => {
+            const item = { ...c, start: Number(cursor.toFixed(2)) };
+            cursor += c.duration;
+            return item;
+          });
+          const newClip: VideoClipItem = {
+            id: `clip-${Date.now()}`,
+            label: file.name.replace(/\.[^.]+$/, ""),
+            filename: serverFilename,
+            localUrl: objUrl,
+            start: Number(cursor.toFixed(2)),
+            duration: probedDur,
+          };
+          const totalDur = Number((cursor + probedDur).toFixed(2));
+          return {
+            ...prev,
+            clips: [...rippled, newClip],
+            trim_end: totalDur,
+            metadata: { ...prev.metadata, duration: totalDur },
+          };
+        },
+        (next) => ({
+          clips: next.clips,
+          trim_end: next.trim_end,
+        })
+      );
+      setHasMainClip(true);
+      showToast("success", `Appended ${file.name} (${probedDur.toFixed(1)}s) to timeline!`);
+    },
+    [backendOnline, project.id, pushEdit, showToast]
+  );
+
   const handleDeleteSelected = useCallback(() => {
     if (!selectedItem) return;
     if (selectedItem.kind === "video") {
       setIsPlaying(false);
-      setLocalVideoUrl(null);
-      setHasMainClip(false);
       pushEdit(
-        (p) => ({
-          ...p,
-          active_filename: "",
-          is_demo: false,
-        }),
-        (n) => ({ name: n.name })
+        (p) => {
+          const remaining = p.clips.filter((c) => c.id !== selectedItem.id);
+          let cursor = 0;
+          const rippled = remaining.map((c) => {
+            const item = { ...c, start: Number(cursor.toFixed(2)) };
+            cursor += c.duration;
+            return item;
+          });
+          const totalDur = Number(cursor.toFixed(2));
+          if (rippled.length === 0) {
+            setHasMainClip(false);
+            setLocalVideoUrl(null);
+          }
+          return {
+            ...p,
+            clips: rippled,
+            active_filename: rippled.length === 0 ? "" : p.active_filename,
+            is_demo: rippled.length > 0 ? p.is_demo : false,
+            trim_start: 0,
+            trim_end: totalDur,
+            metadata: { ...p.metadata, duration: totalDur },
+          };
+        },
+        (n) => ({
+          clips: n.clips,
+          trim_start: n.trim_start,
+          trim_end: n.trim_end,
+        })
       );
       setSelectedItem(null);
-      showToast("success", "Removed main video clip (press Ctrl+Z to undo).");
+      showToast("success", "Removed clip from timeline (press Ctrl+Z to undo).");
       return;
     }
     if (selectedItem.kind === "caption") {
@@ -587,7 +725,7 @@ export function App() {
     showToast,
   ]);
 
-  // Global Studio Keyboard Shortcuts (#3)
+  // Global Studio Keyboard Shortcuts & Browser/DevTools Shortcut Isolation
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -598,10 +736,54 @@ export function App() {
           target.tagName === "SELECT" ||
           target.isContentEditable);
 
-      if (isEditingText) return;
-
       const mod = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
+
+      // Block interfering browser & developer shortcuts globally inside the studio
+      const isDevToolsShortcut =
+        e.key === "F12" ||
+        e.key === "F5" ||
+        e.key === "F3" ||
+        e.key === "F7" ||
+        (mod && e.shiftKey && (key === "i" || key === "j" || key === "c" || key === "k")) ||
+        (mod && (key === "u" || key === "p" || key === "f" || key === "g" || key === "h" || key === "j" || key === "k" || key === "l" || key === "r")) ||
+        (e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight"));
+
+      if (isDevToolsShortcut) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+
+      // Override browser Save Page (Ctrl+S) with studio snapshot feedback
+      if (mod && key === "s") {
+        e.preventDefault();
+        e.stopPropagation();
+        showToast("success", "Project state saved locally.");
+        return;
+      }
+
+      // Override browser page zoom (Ctrl++ / Ctrl+- / Ctrl+0) with Timeline Zoom
+      if (mod && (e.key === "=" || e.key === "+" || e.code === "NumpadAdd")) {
+        e.preventDefault();
+        e.stopPropagation();
+        setTimelineZoom((z) => Math.min(8, Number((z + 0.5).toFixed(2))));
+        return;
+      }
+      if (mod && (e.key === "-" || e.code === "NumpadSubtract")) {
+        e.preventDefault();
+        e.stopPropagation();
+        setTimelineZoom((z) => Math.max(1, Number((z - 0.5).toFixed(2))));
+        return;
+      }
+      if (mod && (e.key === "0" || e.code === "Numpad0")) {
+        e.preventDefault();
+        e.stopPropagation();
+        setTimelineZoom(1);
+        return;
+      }
+
+      if (isEditingText) return;
 
       if (mod && key === "z" && !e.shiftKey) {
         e.preventDefault();
@@ -647,13 +829,13 @@ export function App() {
       }
       if (key === "i" && !mod) {
         e.preventDefault();
-        const end = project.trim_end || project.metadata.duration || 12;
+        const end = project.trim_end || project.metadata.duration || 5;
         handleTrimChange(Math.min(currentTime, end - 0.3), end);
         return;
       }
       if (key === "o" && !mod) {
         e.preventDefault();
-        const dur = project.metadata.duration || 12;
+        const dur = project.metadata.duration || 5;
         handleTrimChange(
           project.trim_start,
           Math.max(project.trim_start + 0.3, Math.min(dur, currentTime))
@@ -667,7 +849,7 @@ export function App() {
       }
       if (e.key === "ArrowRight") {
         e.preventDefault();
-        const dur = project.metadata.duration || 12;
+        const dur = project.metadata.duration || 5;
         setCurrentTime((t) => Math.min(dur, Number((t + (e.shiftKey ? 2 : 0.5)).toFixed(2))));
         return;
       }
@@ -682,8 +864,19 @@ export function App() {
       }
     };
 
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    // Prevent browser Ctrl+Wheel zoom anywhere in the studio
+    const onGlobalWheel = (e: WheelEvent) => {
+      if (e.ctrlKey) {
+        e.preventDefault();
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown, { capture: true });
+    window.addEventListener("wheel", onGlobalWheel, { passive: false, capture: true });
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, { capture: true });
+      window.removeEventListener("wheel", onGlobalWheel, { capture: true });
+    };
   }, [
     handleUndo,
     handleRedo,
@@ -698,6 +891,7 @@ export function App() {
     project.trim_start,
     project.trim_end,
     project.metadata.duration,
+    showToast,
   ]);
 
   const handleSelectProject = async (projectId: string) => {
@@ -723,8 +917,29 @@ export function App() {
   const handleUploadFile = async (file: File) => {
     setIsPlaying(false);
     setLastExport(null);
+
+    // If user already uploaded a video or has multiple clips on timeline, append sequentially instead of replacing!
+    const hasExistingContent =
+      project.clips.some((c) => Boolean(c.filename || c.localUrl)) ||
+      project.clips.length > 1 ||
+      Boolean(project.active_filename);
+
+    if (hasExistingContent) {
+      await handleAppendVideoFile(file);
+      return;
+    }
+
     if (!backendOnline) {
       const objUrl = URL.createObjectURL(file);
+      const probedDur = await new Promise<number>((resolve) => {
+        const v = document.createElement("video");
+        v.preload = "metadata";
+        v.src = objUrl;
+        v.onloadedmetadata = () =>
+          resolve(v.duration && Number.isFinite(v.duration) ? Number(v.duration.toFixed(2)) : 5.0);
+        v.onerror = () => resolve(5.0);
+      });
+
       setLocalVideoUrl(objUrl);
       setProject((prev) => ({
         ...prev,
@@ -733,18 +948,30 @@ export function App() {
         source_filename: file.name,
         active_filename: "",
         trim_start: 0,
-        trim_end: 0,
+        trim_end: probedDur,
+        metadata: { ...prev.metadata, duration: probedDur },
         captions: [],
+        clips: [
+          {
+            id: `clip-${Date.now()}`,
+            label: file.name.replace(/\.[^.]+$/, ""),
+            filename: "",
+            localUrl: objUrl,
+            start: 0,
+            duration: probedDur,
+          },
+        ],
         voiceovers: [],
         is_demo: true,
       }));
+      setHasMainClip(true);
       setHistory([]);
       setFuture([]);
       setSelectedItem(null);
       setCurrentTime(0);
       showToast(
         "success",
-        "Loaded locally in browser preview (start FastAPI backend for AI & MP4 export)."
+        `Loaded ${file.name} (${probedDur.toFixed(1)}s). Next upload will append after it!`
       );
       return;
     }
@@ -760,12 +987,57 @@ export function App() {
       setSelectedItem(null);
       setCurrentTime(0);
       setProjects(await fetchProjects());
-      showToast("success", `Uploaded ${file.name}`);
+      showToast("success", `Uploaded ${file.name}. Next upload will append after it!`);
     } catch (err) {
       showToast("error", (err as Error).message);
     } finally {
       setIsBusy(null);
     }
+  };
+
+  const handleCreateBlankProject = async (
+    name: string,
+    width: number,
+    height: number
+  ) => {
+    setIsPlaying(false);
+    setLastExport(null);
+    setLocalVideoUrl(null);
+    setSelectedItem(null);
+    setHistory([]);
+    setFuture([]);
+    setCurrentTime(0);
+
+    if (!backendOnline) {
+      setProject(createBlankProject(name, width, height));
+      setHasMainClip(false);
+      showToast("success", `Started blank ${width}×${height} project!`);
+      return;
+    }
+
+    try {
+      setIsBusy("demo");
+      const blank = await createBlankBackendProject(name, width, height);
+      setProject(blank);
+      setHasMainClip(false);
+      setProjects(await fetchProjects());
+      showToast("success", `Started blank ${width}×${height} project!`);
+    } catch (err) {
+      showToast("error", (err as Error).message);
+    } finally {
+      setIsBusy(null);
+    }
+  };
+
+  const handleChangeCanvasSize = (width: number, height: number) => {
+    pushEdit(
+      (prev) => ({
+        ...prev,
+        metadata: { ...prev.metadata, width, height },
+      }),
+      (next) => ({ name: next.name })
+    );
+    showToast("success", `Canvas resized to ${width}×${height}`);
   };
 
   const handleCreateDemo = async () => {
@@ -1059,10 +1331,15 @@ export function App() {
   }): Promise<ExportResult | null> => {
     try {
       setIsBusy("export");
+      setLastExport(null);
       setExportProgress(5);
       if (backendOnline && project.active_filename && capabilities?.ffmpeg) {
         const result = await exportProjectMp4(project.id, opts);
         setLastExport(result);
+        const dl = document.createElement("a");
+        dl.href = result.mp4_url;
+        dl.download = result.mp4_filename;
+        dl.click();
         showToast("success", `Exported ${result.mp4_filename} to outputs/`);
         return result;
       }
@@ -1084,7 +1361,11 @@ export function App() {
         srt_url: clientOut.srtUrl,
       };
       setLastExport(result);
-      showToast("success", `Exported ${clientOut.videoFilename} ready to download!`);
+      const dl = document.createElement("a");
+      dl.href = clientOut.videoUrl;
+      dl.download = clientOut.videoFilename;
+      dl.click();
+      showToast("success", `Downloaded ${clientOut.videoFilename}!`);
       return result;
     } catch (err) {
       showToast("error", (err as Error).message);
@@ -1102,10 +1383,15 @@ export function App() {
   const handleDetectedDuration = useCallback(
     (duration: number, width: number, height: number) => {
       setProject((prev) => {
-        if (prev.metadata.duration > 0) return prev;
+        if (prev.metadata.duration > 0 && prev.clips.length > 1) return prev;
+        const nextClips =
+          prev.clips.length === 1 && prev.clips[0].filename === "" && !prev.clips[0].localUrl
+            ? prev.clips
+            : prev.clips.map((c, i) => (i === 0 ? { ...c, duration } : c));
         return {
           ...prev,
           trim_end: duration,
+          clips: nextClips,
           metadata: { ...prev.metadata, duration, width, height },
         };
       });
@@ -1114,7 +1400,21 @@ export function App() {
   );
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#111317] text-zinc-100">
+    <div
+      onContextMenu={(e) => {
+        const target = e.target as HTMLElement | null;
+        if (
+          target &&
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.isContentEditable)
+        ) {
+          return;
+        }
+        e.preventDefault();
+      }}
+      className="h-screen w-screen overflow-hidden flex flex-col bg-[#111317] text-zinc-100"
+    >
       <input
         ref={quickUploadRef}
         type="file"
@@ -1124,6 +1424,19 @@ export function App() {
           const file = e.target.files?.[0];
           if (file) {
             handleUploadFile(file);
+            e.target.value = "";
+          }
+        }}
+      />
+      <input
+        ref={appendVideoRef}
+        type="file"
+        accept="video/*"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) {
+            handleAppendVideoFile(file);
             e.target.value = "";
           }
         }}
@@ -1146,6 +1459,7 @@ export function App() {
         onOpenShortcuts={() => setShowShortcuts(true)}
         onChangeStyle={handleChangeStyle}
         onSelectProject={handleSelectProject}
+        onOpenNewProject={() => setShowNewProjectModal(true)}
         onUploadFile={handleUploadFile}
         onCreateDemo={handleCreateDemo}
         onRenameProject={handleRenameProject}
@@ -1198,6 +1512,7 @@ export function App() {
           onChangeStyle={handleChangeStyle}
           onChangeTransition={handleChangeTransition}
           onChangeCanvasTransform={handleChangeCanvasTransform}
+          onChangeCanvasSize={handleChangeCanvasSize}
           onChangeElements={handleChangeElements}
           onChangeOverlays={handleChangeOverlays}
           onChangeDrawStrokes={handleChangeDrawStrokes}
@@ -1253,10 +1568,11 @@ export function App() {
 
           <BottomTimeline
             duration={project.metadata.duration}
-            hasMainClip={hasMainClip}
+            clips={project.clips}
             currentTime={currentTime}
             trimStart={project.trim_start}
             trimEnd={project.trim_end}
+            timelineZoom={timelineZoom}
             captions={project.captions}
             voiceovers={project.voiceovers}
             musicTracks={project.music_tracks}
@@ -1266,12 +1582,15 @@ export function App() {
             selectedItem={selectedItem}
             silenceRemoved={project.silence_removed}
             onSeek={handleSeek}
+            onTimelineZoomChange={setTimelineZoom}
             onTrimChange={handleTrimChange}
             onChangeCaptions={handleChangeCaptions}
             onChangeVoiceovers={handleChangeVoiceovers}
             onChangeMusicTracks={handleChangeMusicTracks}
             onChangeElements={handleChangeElements}
             onChangeOverlays={handleChangeOverlays}
+            onAddSlide5s={handleAddSlide5s}
+            onAppendVideoClick={() => appendVideoRef.current?.click()}
             onSelectItem={setSelectedItem}
             onDuplicateSelected={handleDuplicateSelected}
             onSplitCaptionAtPlayhead={handleSplitCaptionAtPlayhead}
@@ -1279,6 +1598,14 @@ export function App() {
           />
         </main>
       </div>
+
+      {/* New Project Canvas Size Setup Modal */}
+      <NewProjectModal
+        isOpen={showNewProjectModal}
+        onClose={() => setShowNewProjectModal(false)}
+        onCreateBlank={handleCreateBlankProject}
+        onCreateDemo={handleCreateDemo}
+      />
 
       {/* Keyboard Shortcuts Cheat-Sheet Modal */}
       {showShortcuts && (

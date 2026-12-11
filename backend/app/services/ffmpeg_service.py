@@ -21,6 +21,7 @@ from app.models import (
     MusicTrackItem,
     OverlayItem,
     TransitionConfig,
+    VideoClipItem,
     VideoMetadata,
     VoiceoverTrackItem,
     WatermarkRemovalRegion,
@@ -151,13 +152,14 @@ def export_video(
     ass_subtitle_path: Optional[Path] = None,
     transition: Optional[TransitionConfig] = None,
     canvas_transform: Optional[CanvasTransform] = None,
+    clips: Optional[list[VideoClipItem]] = None,
     voiceovers: Optional[list[VoiceoverTrackItem]] = None,
     music_tracks: Optional[list[MusicTrackItem]] = None,
     overlays: Optional[list[OverlayItem]] = None,
     watermark_removals: Optional[list[WatermarkRemovalRegion]] = None,
     brand_watermark: Optional[BrandWatermarkConfig] = None,
 ) -> Path:
-    """Trim, crop/zoom, remove watermarks (delogo), apply xfade transitions, composite overlays, mix audio, and burn ASS subtitles."""
+    """Trim, stitch multi-clips/slides, crop/zoom, remove watermarks (delogo), apply xfade transitions, composite overlays, mix audio, and burn ASS subtitles."""
     ffmpeg = find_ffmpeg()
     if not ffmpeg:
         raise RuntimeError(
@@ -169,10 +171,67 @@ def export_video(
     h = max(240, metadata.height or 720)
     fps = max(15.0, min(60.0, metadata.fps or 30.0))
 
+    # If project has multiple clips/slides, stitch them sequentially via FFmpeg concat first
+    import tempfile
+
+    stitched_tmp_dir: Optional[tempfile.TemporaryDirectory] = None
+    effective_input = input_video
+    if clips and len(clips) > 1:
+        stitched_tmp_dir = tempfile.TemporaryDirectory(prefix="dv_concat_")
+        concat_inputs: list[str] = []
+        concat_filters: list[str] = []
+        seg_idx = 0
+        for cl in clips:
+            cl_path = UPLOADS_DIR / Path(cl.filename).name if cl.filename else None
+            if cl_path and cl_path.is_file():
+                concat_inputs.extend(["-i", str(cl_path)])
+                concat_filters.append(
+                    f"[{seg_idx}:v]scale={w}:{h}:force_original_aspect_ratio=decrease,"
+                    f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps:.2f}[cv{seg_idx}]"
+                )
+            else:
+                bg_hex = (cl.bg_color or "#161d2b").lstrip("#")
+                concat_inputs.extend(
+                    ["-f", "lavfi", "-i", f"color=c=0x{bg_hex}:s={w}x{h}:d={cl.duration:.2f}:r={fps:.2f}"]
+                )
+                concat_filters.append(f"[{seg_idx}:v]setsar=1[cv{seg_idx}]")
+            seg_idx += 1
+
+        if seg_idx > 1:
+            v_concat = "".join(f"[cv{i}]" for i in range(seg_idx))
+            concat_filters.append(f"{v_concat}concat=n={seg_idx}:v=1:a=0[v_stitched]")
+            stitched_path = Path(stitched_tmp_dir.name) / "stitched.mp4"
+            stitch_cmd = [
+                ffmpeg,
+                "-y",
+                *concat_inputs,
+                "-filter_complex",
+                ";".join(concat_filters),
+                "-map",
+                "[v_stitched]",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-pix_fmt",
+                "yuv420p",
+                str(stitched_path),
+            ]
+            stitch_res = subprocess.run(
+                stitch_cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                **subprocess_kwargs(),
+            )
+            if stitch_res.returncode == 0 and stitched_path.is_file():
+                effective_input = stitched_path
+
     cmd: list[str] = [ffmpeg, "-y"]
     if trim_start > 0.0:
         cmd.extend(["-ss", f"{trim_start:.3f}"])
-    cmd.extend(["-i", str(input_video)])
+    cmd.extend(["-i", str(effective_input)])
     if trim_end > trim_start:
         cmd.extend(["-t", f"{duration:.3f}"])
 
@@ -362,6 +421,8 @@ def export_video(
         errors="replace",
         **subprocess_kwargs(),
     )
+    if stitched_tmp_dir is not None:
+        stitched_tmp_dir.cleanup()
     if result.returncode != 0:
         raise RuntimeError(f"FFmpeg export failed: {result.stderr.strip()}")
     return output_video

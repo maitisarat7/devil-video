@@ -114,7 +114,8 @@ def test_api_health_capabilities_and_demo_crud(tmp_path, monkeypatch):
     res_demo = client.post("/api/projects/demo")
     assert res_demo.status_code == 200
     proj = res_demo.json()
-    assert len(proj["captions"]) == 3
+    assert len(proj["captions"]) >= 2
+    assert len(proj["clips"]) == 1
 
     res_patch = client.patch(
         f"/api/projects/{proj['id']}",

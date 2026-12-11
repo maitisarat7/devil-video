@@ -146,6 +146,16 @@ export interface CanvasTransform {
   pan_y: number;
 }
 
+export interface VideoClipItem {
+  id: string;
+  label: string;
+  filename: string;
+  localUrl?: string;
+  start: number;
+  duration: number;
+  bg_color?: string;
+}
+
 export interface VideoMetadata {
   duration: number;
   width: number;
@@ -174,6 +184,7 @@ export interface Project {
   transition: TransitionConfig;
   canvas_transform: CanvasTransform;
   captions: CaptionSegment[];
+  clips: VideoClipItem[];
   voiceovers: VoiceoverTrackItem[];
   music_tracks: MusicTrackItem[];
   elements: ShapeElementItem[];

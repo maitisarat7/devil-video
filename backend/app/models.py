@@ -133,6 +133,15 @@ class CanvasTransform(BaseModel):
     pan_y: float = Field(default=0.0, ge=-50.0, le=50.0)
 
 
+class VideoClipItem(BaseModel):
+    id: str
+    label: str
+    filename: str = ""
+    start: float = Field(default=0.0, ge=0.0)
+    duration: float = Field(default=5.0, ge=0.2)
+    bg_color: str = "#161b26"
+
+
 class VideoMetadata(BaseModel):
     duration: float = Field(default=0.0, ge=0.0)
     width: int = Field(default=1920, ge=0)
@@ -158,6 +167,7 @@ class Project(BaseModel):
     transition: TransitionConfig = Field(default_factory=TransitionConfig)
     canvas_transform: CanvasTransform = Field(default_factory=CanvasTransform)
     captions: list[CaptionSegment] = Field(default_factory=list)
+    clips: list[VideoClipItem] = Field(default_factory=list)
     voiceovers: list[VoiceoverTrackItem] = Field(default_factory=list)
     music_tracks: list[MusicTrackItem] = Field(default_factory=list)
     elements: list[ShapeElementItem] = Field(default_factory=list)
@@ -190,6 +200,7 @@ class ProjectPatch(BaseModel):
     transition: Optional[TransitionConfig] = None
     canvas_transform: Optional[CanvasTransform] = None
     captions: Optional[list[CaptionSegment]] = None
+    clips: Optional[list[VideoClipItem]] = None
     voiceovers: Optional[list[VoiceoverTrackItem]] = None
     music_tracks: Optional[list[MusicTrackItem]] = None
     elements: Optional[list[ShapeElementItem]] = None
@@ -226,6 +237,12 @@ class ExportRequest(BaseModel):
 
 class ImportSrtRequest(BaseModel):
     srt_content: str
+
+
+class BlankProjectRequest(BaseModel):
+    name: str = "Untitled Project"
+    width: int = Field(default=1920, ge=320, le=3840)
+    height: int = Field(default=1080, ge=320, le=3840)
 
 
 class CapabilitiesResponse(BaseModel):

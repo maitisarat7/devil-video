@@ -49,6 +49,18 @@ export async function createDemoProject(): Promise<Project> {
   });
 }
 
+export async function createBlankBackendProject(
+  name: string,
+  width: number,
+  height: number
+): Promise<Project> {
+  return apiFetch<Project>("/api/projects/blank", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, width, height }),
+  });
+}
+
 export async function patchProject(
   projectId: string,
   patch: Partial<
@@ -63,6 +75,7 @@ export async function patchProject(
       | "transition"
       | "canvas_transform"
       | "captions"
+      | "clips"
       | "voiceovers"
       | "music_tracks"
       | "elements"

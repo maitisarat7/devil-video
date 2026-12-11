@@ -85,11 +85,11 @@ export function createOfflineDemoProject(): Project {
     source_filename: "",
     active_filename: "",
     trim_start: 0,
-    trim_end: 12,
+    trim_end: 5,
     normalize_audio: true,
     language: "auto",
     metadata: {
-      duration: 12,
+      duration: 5,
       width: 1280,
       height: 720,
       fps: 30,
@@ -110,24 +110,27 @@ export function createOfflineDemoProject(): Project {
     captions: [
       {
         id: "cap-1",
-        start: 0.4,
-        end: 3.4,
+        start: 0.2,
+        end: 2.4,
         text: "স্বাগতম Devil Video স্টুডিওতে!",
         language: "bn",
       },
       {
         id: "cap-2",
-        start: 3.7,
-        end: 7.1,
+        start: 2.6,
+        end: 4.8,
         text: "100% local AI captions for Bengali & English.",
         language: "en",
       },
+    ],
+    clips: [
       {
-        id: "cap-3",
-        start: 7.5,
-        end: 11.4,
-        text: "সহজেই কাটুন, স্টাইল করুন এবং MP4 এক্সপোর্ট করুন।",
-        language: "bn",
+        id: "clip-1",
+        label: "Slide 1 (5s)",
+        filename: "",
+        start: 0,
+        duration: 5,
+        bg_color: "#161d2b",
       },
     ],
     voiceovers: [],
@@ -145,5 +148,61 @@ export function createOfflineDemoProject(): Project {
     },
     silence_removed: false,
     is_demo: true,
+  };
+}
+
+export function createBlankProject(
+  name = "Untitled Project",
+  width = 1920,
+  height = 1080
+): Project {
+  const now = new Date().toISOString();
+  return {
+    id: `local_${Date.now().toString(36)}`,
+    name: name.trim() || "Untitled Project",
+    created_at: now,
+    updated_at: now,
+    source_filename: "",
+    active_filename: "",
+    trim_start: 0,
+    trim_end: 0,
+    normalize_audio: true,
+    language: "auto",
+    metadata: {
+      duration: 0,
+      width,
+      height,
+      fps: 30,
+      has_audio: false,
+      codec: "h264",
+    },
+    subtitle_style: { ...DEFAULT_SUBTITLE_STYLE },
+    transition: {
+      intro_transition: "none",
+      outro_transition: "none",
+      duration: 0.6,
+    },
+    canvas_transform: {
+      zoom: 1.0,
+      pan_x: 0.0,
+      pan_y: 0.0,
+    },
+    captions: [],
+    clips: [],
+    voiceovers: [],
+    music_tracks: [],
+    elements: [],
+    overlays: [],
+    draw_strokes: [],
+    watermark_removals: [],
+    brand_watermark: {
+      enabled: false,
+      text: "DEVIL VIDEO",
+      x: 85,
+      y: 10,
+      opacity: 0.55,
+    },
+    silence_removed: false,
+    is_demo: false,
   };
 }

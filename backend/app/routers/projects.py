@@ -13,11 +13,13 @@ from fastapi.responses import StreamingResponse
 
 from app.config import UPLOADS_DIR, detect_bengali_fonts, ensure_directories
 from app.models import (
+    BlankProjectRequest,
     CaptionSegment,
     Project,
     ProjectPatch,
     ProjectSummary,
     SubtitleStyle,
+    VideoClipItem,
     VideoMetadata,
 )
 from app.services.ffmpeg_service import generate_sample_clip, probe_video
@@ -79,47 +81,82 @@ async def api_upload_project(file: UploadFile = File(...)):
         metadata=metadata,
         subtitle_style=SubtitleStyle(font_family=_default_font_family()),
         captions=[],
+        clips=[
+            VideoClipItem(
+                id="clip-1",
+                label=Path(safe_name).stem,
+                filename=stored_filename,
+                start=0.0,
+                duration=metadata.duration or 5.0,
+            )
+        ],
+    )
+    return save_project(project)
+
+
+@router.post("/projects/blank", response_model=Project)
+def api_create_blank_project(payload: BlankProjectRequest):
+    """Create a completely blank timeline project with the chosen canvas size."""
+    ensure_directories()
+    project_id = f"proj_{uuid.uuid4().hex[:10]}"
+    now = utc_now_iso()
+    project = Project(
+        id=project_id,
+        name=payload.name.strip() or "Untitled Project",
+        created_at=now,
+        updated_at=now,
+        source_filename="",
+        active_filename="",
+        trim_start=0.0,
+        trim_end=0.0,
+        normalize_audio=True,
+        language="auto",
+        metadata=VideoMetadata(
+            duration=0.0,
+            width=payload.width,
+            height=payload.height,
+            fps=30.0,
+            has_audio=False,
+            codec="h264",
+        ),
+        subtitle_style=SubtitleStyle(font_family=_default_font_family()),
+        captions=[],
+        clips=[],
+        is_demo=False,
     )
     return save_project(project)
 
 
 @router.post("/projects/demo", response_model=Project)
 def api_create_demo_project():
-    """Create a bilingual (Bengali + English) demo project for instant local UI testing."""
+    """Create a bilingual (Bengali + English) demo project with 5s default slide."""
     ensure_directories()
     project_id = f"demo_{uuid.uuid4().hex[:8]}"
     clip_filename = f"{project_id}_sample.mp4"
     clip_path = UPLOADS_DIR / clip_filename
-    generated = generate_sample_clip(clip_path, duration=12.0)
+    generated = generate_sample_clip(clip_path, duration=5.0)
 
     metadata = (
         probe_video(clip_path)
         if generated
-        else VideoMetadata(duration=12.0, width=1280, height=720, fps=30.0, has_audio=True, codec="h264")
+        else VideoMetadata(duration=5.0, width=1280, height=720, fps=30.0, has_audio=True, codec="h264")
     )
 
     now = utc_now_iso()
     demo_captions = [
         CaptionSegment(
             id="cap-1",
-            start=0.4,
-            end=3.4,
+            start=0.2,
+            end=2.4,
             text="স্বাগতম Devil Video স্টুডিওতে!",
             language="bn",
         ),
         CaptionSegment(
             id="cap-2",
-            start=3.7,
-            end=7.1,
+            start=2.6,
+            end=4.8,
             text="100% local AI captions for Bengali & English.",
             language="en",
-        ),
-        CaptionSegment(
-            id="cap-3",
-            start=7.5,
-            end=11.4,
-            text="সহজেই কাটুন, স্টাইল করুন এবং MP4 এক্সপোর্ট করুন।",
-            language="bn",
         ),
     ]
 
@@ -131,12 +168,21 @@ def api_create_demo_project():
         source_filename=clip_filename if generated else "",
         active_filename=clip_filename if generated else "",
         trim_start=0.0,
-        trim_end=metadata.duration or 12.0,
+        trim_end=metadata.duration or 5.0,
         normalize_audio=True,
         language="auto",
         metadata=metadata,
         subtitle_style=SubtitleStyle(font_family=_default_font_family()),
         captions=demo_captions,
+        clips=[
+            VideoClipItem(
+                id="clip-1",
+                label="Slide 1 (5s)",
+                filename=clip_filename if generated else "",
+                start=0.0,
+                duration=metadata.duration or 5.0,
+            )
+        ],
         is_demo=not generated,
     )
     return save_project(project)
@@ -179,6 +225,11 @@ def api_patch_project(project_id: str, patch: ProjectPatch):
         project.canvas_transform = patch.canvas_transform
     if patch.captions is not None:
         project.captions = sorted(patch.captions, key=lambda c: c.start)
+    if patch.clips is not None:
+        project.clips = sorted(patch.clips, key=lambda cl: cl.start)
+        total_dur = sum(cl.duration for cl in project.clips)
+        if total_dur > 0:
+            project.metadata.duration = round(total_dur, 3)
     if patch.voiceovers is not None:
         project.voiceovers = sorted(patch.voiceovers, key=lambda v: v.start)
     if patch.music_tracks is not None:

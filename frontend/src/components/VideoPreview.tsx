@@ -244,13 +244,29 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
   const [activeStroke, setActiveStroke] = useState<DrawStrokeItem | null>(null);
   const [captionSelectedOnCanvas, setCaptionSelectedOnCanvas] = useState(false);
 
+  const activeClip = useMemo(() => {
+    if (!project.clips || project.clips.length === 0) return null;
+    return (
+      project.clips.find(
+        (c) => currentTime >= c.start && currentTime < c.start + c.duration
+      ) ?? project.clips[project.clips.length - 1]
+    );
+  }, [project.clips, currentTime]);
+
   const videoSrc = useMemo(() => {
+    if (activeClip) {
+      if (activeClip.localUrl) return activeClip.localUrl;
+      if (activeClip.filename) {
+        return `/api/media/uploads/${encodeURIComponent(activeClip.filename)}`;
+      }
+      return null;
+    }
     if (localVideoUrl) return localVideoUrl;
     if (project.active_filename) {
       return `/api/media/uploads/${encodeURIComponent(project.active_filename)}`;
     }
     return null;
-  }, [localVideoUrl, project.active_filename]);
+  }, [activeClip, localVideoUrl, project.active_filename]);
 
   useEffect(() => {
     const el = stageRef.current;
@@ -277,10 +293,12 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
   useEffect(() => {
     const vid = videoRef.current;
     if (!vid || !videoSrc) return;
-    if (Math.abs(vid.currentTime - currentTime) > 0.18) {
-      vid.currentTime = currentTime;
+    const clipStart = activeClip?.start ?? 0;
+    const relTime = Math.max(0, currentTime - clipStart);
+    if (Math.abs(vid.currentTime - relTime) > 0.22) {
+      vid.currentTime = relTime;
     }
-  }, [currentTime, videoSrc]);
+  }, [currentTime, videoSrc, activeClip]);
 
   useEffect(() => {
     if (videoSrc || !isPlaying) return;
@@ -290,7 +308,7 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
     const tick = (now: number) => {
       const dt = (now - last) / 1000;
       last = now;
-      const trimEnd = project.trim_end || project.metadata.duration || 12;
+      const trimEnd = project.trim_end || project.metadata.duration || 5;
       const trimStart = project.trim_start || 0;
       let next = currentTime + dt;
       if (next >= trimEnd) {
@@ -651,15 +669,15 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
           >
             {!hasMainClip ? (
               <div className="w-full h-full flex flex-col items-center justify-center bg-[#0b0d12] p-6 text-center">
-                <div className="text-sm font-semibold text-zinc-400">
-                  Main Video Clip Removed
+                <div className="px-2.5 py-0.5 rounded-full bg-white/5 border border-white/10 text-[10px] font-mono text-sky-300 mb-2">
+                  {project.metadata.width} × {project.metadata.height}
                 </div>
-                <p className="text-xs text-zinc-500 mt-1">
-                  Upload a video from the left rail or press{" "}
-                  <kbd className="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 font-mono">
-                    Ctrl+Z
-                  </kbd>{" "}
-                  to undo.
+                <div className="text-sm font-semibold text-zinc-200">
+                  Blank Timeline Ready
+                </div>
+                <p className="text-xs text-zinc-500 mt-1 max-w-xs">
+                  Upload a video from the top bar or click{" "}
+                  <strong className="text-zinc-300">+5s Slide</strong> on the timeline to start building.
                 </p>
               </div>
             ) : videoSrc ? (
@@ -679,15 +697,25 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
                   }
                 }}
                 onTimeUpdate={(e) => {
-                  const t = e.currentTarget.currentTime;
+                  const clipStart = activeClip?.start ?? 0;
+                  const t = clipStart + e.currentTarget.currentTime;
                   if (loopTrim && trimEnd > project.trim_start && t >= trimEnd) {
-                    e.currentTarget.currentTime = project.trim_start;
+                    e.currentTarget.currentTime = Math.max(0, project.trim_start - clipStart);
                     onTimeUpdate(project.trim_start);
                   } else {
                     onTimeUpdate(t);
                   }
                 }}
-                onEnded={() => onPlayingChange(false)}
+                onEnded={() => {
+                  if (activeClip) {
+                    const clipEnd = activeClip.start + activeClip.duration;
+                    if (clipEnd < trimEnd - 0.05) {
+                      onTimeUpdate(clipEnd);
+                      return;
+                    }
+                  }
+                  onPlayingChange(false);
+                }}
                 onClick={() => {
                   if (!isDrawMode && toolMode !== "hand") onPlayingChange(!isPlaying);
                 }}
@@ -700,17 +728,20 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
                     onPlayingChange(!isPlaying);
                   }
                 }}
-                className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-[#1b1f29] via-[#12151c] to-[#0c1424] cursor-pointer p-6 text-center relative"
+                style={{
+                  backgroundColor: activeClip?.bg_color || "#141822",
+                }}
+                className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-white/[0.04] via-transparent to-black/40 cursor-pointer p-6 text-center relative"
               >
                 <div className="px-2.5 py-1 rounded-full bg-[#0075ff]/15 border border-[#0075ff]/30 text-sky-300 text-[11px] font-medium flex items-center gap-1.5 mb-2.5">
                   <Sparkles className="w-3 h-3" />
-                  Local Studio Preview Canvas
+                  {activeClip ? activeClip.label : "Local Studio Preview Canvas"}
                 </div>
                 <div className="text-base sm:text-lg font-semibold text-zinc-100">
                   {project.name}
                 </div>
                 <p className="text-xs text-zinc-400 mt-1 max-w-md">
-                  Click any caption/shape/overlay for corner resize & angle handles, or hold Ctrl + drag to scale & rotate.
+                  Click any caption/shape/overlay for corner resize & angle handles, or hover the right side of the timeline to + Add More (5s).
                 </p>
                 <div className="mt-3 font-mono text-xl font-semibold text-[#3b93ff] tabular-nums">
                   {formatTimecode(currentTime)}

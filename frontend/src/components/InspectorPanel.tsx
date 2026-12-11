@@ -38,6 +38,7 @@ import {
   ZoomIn,
 } from "lucide-react";
 import {
+  CANVAS_SIZE_PRESETS,
   CAPTION_ANIMATIONS,
   FONT_CATALOG,
   FONT_WEIGHT_VARIANTS,
@@ -104,6 +105,7 @@ interface InspectorPanelProps {
   onChangeStyle: (style: SubtitleStyle) => void;
   onChangeTransition: (transition: TransitionConfig) => void;
   onChangeCanvasTransform: (transform: CanvasTransform) => void;
+  onChangeCanvasSize: (width: number, height: number) => void;
   onChangeElements: (elements: ShapeElementItem[]) => void;
   onChangeOverlays: (overlays: OverlayItem[]) => void;
   onChangeDrawStrokes: (strokes: DrawStrokeItem[]) => void;
@@ -203,6 +205,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onChangeStyle,
   onChangeTransition,
   onChangeCanvasTransform,
+  onChangeCanvasSize,
   onChangeElements,
   onChangeOverlays,
   onChangeDrawStrokes,
@@ -2581,9 +2584,44 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </div>
         )}
 
-        {/* ==================== CANVAS ZOOM/PAN & TRIM (#7) ==================== */}
+        {/* ==================== CANVAS SIZE, ZOOM/PAN & TRIM ==================== */}
         {activeTab === "canvas" && (
           <div className="p-4 space-y-4">
+            <div className="bg-[#1c1f26] border border-white/[0.06] rounded-xl p-3 space-y-2.5">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-zinc-300">
+                <span>Canvas Size Preset</span>
+                <span className="font-mono text-sky-300">
+                  {project.metadata.width}×{project.metadata.height}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {CANVAS_SIZE_PRESETS.map((preset) => {
+                  const active =
+                    project.metadata.width === preset.width &&
+                    project.metadata.height === preset.height;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => onChangeCanvasSize(preset.width, preset.height)}
+                      className={`px-2 py-1.5 rounded-lg border text-left transition ${
+                        active
+                          ? "bg-[#0075ff]/20 border-[#0075ff] text-white"
+                          : "bg-[#111317] border-white/[0.06] text-zinc-300 hover:border-white/20"
+                      }`}
+                    >
+                      <div className="text-[10px] font-semibold truncate">
+                        {preset.label}
+                      </div>
+                      <div className="text-[9px] font-mono text-zinc-400">
+                        {preset.ratio} • {preset.width}×{preset.height}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             <div className="bg-[#1c1f26] border border-white/[0.06] rounded-xl p-3 space-y-2.5">
               <div className="flex items-center justify-between text-[11px] font-semibold text-zinc-300">
                 <span className="flex items-center gap-1.5">

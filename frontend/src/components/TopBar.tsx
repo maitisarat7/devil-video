@@ -3,6 +3,7 @@ import {
   AudioWaveform,
   ChevronDown,
   Download,
+  FilePlus2,
   FileText,
   Film,
   FolderOpen,
@@ -46,6 +47,7 @@ interface TopBarProps {
   onOpenShortcuts: () => void;
   onChangeStyle: (style: SubtitleStyle) => void;
   onSelectProject: (projectId: string) => void;
+  onOpenNewProject: () => void;
   onUploadFile: (file: File) => void;
   onCreateDemo: () => void;
   onRenameProject: (name: string) => void;
@@ -75,6 +77,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenShortcuts,
   onChangeStyle,
   onSelectProject,
+  onOpenNewProject,
   onUploadFile,
   onCreateDemo,
   onRenameProject,
@@ -178,6 +181,17 @@ export const TopBar: React.FC<TopBarProps> = ({
             title="Switch local project"
           >
             <ChevronDown className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            data-testid="new-project-btn"
+            onClick={onOpenNewProject}
+            title="Start a new blank project & choose canvas size"
+            className="ml-1 px-2 py-1 rounded-md bg-[#1c1f26] hover:bg-[#252932] border border-white/[0.08] text-[11px] font-medium text-zinc-200 flex items-center gap-1 transition shrink-0"
+          >
+            <FilePlus2 className="w-3.5 h-3.5 text-sky-400" />
+            <span className="hidden md:inline">New</span>
           </button>
 
           {showProjectsMenu && (

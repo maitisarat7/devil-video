@@ -393,3 +393,21 @@ export const OVERLAY_BADGE_PRESETS = [
   { label: "NEW", bg_color: "#7C3AED", text_color: "#FFFFFF" },
 ];
 
+export interface CanvasSizePreset {
+  id: string;
+  label: string;
+  platform: string;
+  ratio: string;
+  width: number;
+  height: number;
+}
+
+export const CANVAS_SIZE_PRESETS: CanvasSizePreset[] = [
+  { id: "desktop_16_9", label: "Desktop Video", platform: "YouTube / Web", ratio: "16:9", width: 1920, height: 1080 },
+  { id: "mobile_9_16", label: "Mobile Video", platform: "Reels / Shorts / TikTok", ratio: "9:16", width: 1080, height: 1920 },
+  { id: "fb_story", label: "Facebook Story", platform: "FB / IG Story", ratio: "9:16", width: 1080, height: 1920 },
+  { id: "square_1_1", label: "Square Post", platform: "Instagram / FB Feed", ratio: "1:1", width: 1080, height: 1080 },
+  { id: "portrait_4_5", label: "Portrait Feed", platform: "Facebook / IG Post", ratio: "4:5", width: 1080, height: 1350 },
+  { id: "cinema_21_9", label: "Cinema Wide", platform: "Ultrawide Film", ratio: "21:9", width: 2560, height: 1080 },
+];
+
