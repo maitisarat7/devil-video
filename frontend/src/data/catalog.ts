@@ -112,6 +112,7 @@ export const FONT_CATALOG: FontCatalogItem[] = [
   { family: "Anton", category: "Heavy Impact", bengali: false },
   { family: "Playfair Display", category: "Editorial Serif", bengali: false },
   { family: "Merriweather", category: "Readable Serif", bengali: false },
+  { family: "Pacifico", category: "Script Display", bengali: false },
   { family: "Space Grotesk", category: "Tech Grotesque", bengali: false },
   { family: "DM Sans", category: "Minimal Sans", bengali: false },
   { family: "Syne", category: "Avant-Garde", bengali: false },
@@ -391,6 +392,445 @@ export const OVERLAY_BADGE_PRESETS = [
   { label: "4K UHD", bg_color: "#18181B", text_color: "#FDE047" },
   { label: "বাংলা • BN", bg_color: "#059669", text_color: "#FFFFFF" },
   { label: "NEW", bg_color: "#7C3AED", text_color: "#FFFFFF" },
+];
+
+export type ElementLibraryCategory = "All" | "Titles" | "Social" | "Subscribe" | "Icons" | "Stickers" | "Shapes";
+
+export interface ElementLibraryPreset {
+  id: string;
+  name: string;
+  categories: ElementLibraryCategory[];
+  tab: "elements" | "stickers" | "shapes";
+  defaultText: string;
+  font_family: string;
+  font_size: number;
+  text_color: string;
+  bg_color: string;
+  bg_enabled: boolean;
+  shadow_enabled: boolean;
+  shadow_color: string;
+  x: number;
+  y: number;
+  width: number;
+  shapePreset?: {
+    shape: "rect" | "circle" | "pill" | "star" | "triangle" | "arrow" | "line";
+    pattern: "single" | "grid_2x2" | "grid_3x3" | "dots" | "stripes" | "frame";
+    fill_color: string;
+    stroke_color: string;
+  };
+}
+
+export const ELEMENT_LIBRARY_PRESETS: ElementLibraryPreset[] = [
+  {
+    id: "modern_text",
+    name: "Modern Text",
+    categories: ["All", "Titles"],
+    tab: "elements",
+    defaultText: "Explore the World",
+    font_family: "Pacifico",
+    font_size: 46,
+    text_color: "#FACC15",
+    bg_color: "#181826",
+    bg_enabled: false,
+    shadow_enabled: true,
+    shadow_color: "#000000",
+    x: 56,
+    y: 66,
+    width: 48,
+  },
+  {
+    id: "subscribe_btn",
+    name: "Subscribe Button",
+    categories: ["All", "Subscribe", "Social"],
+    tab: "elements",
+    defaultText: "SUBSCRIBE",
+    font_family: "Inter",
+    font_size: 22,
+    text_color: "#FFFFFF",
+    bg_color: "#EF4444",
+    bg_enabled: true,
+    shadow_enabled: true,
+    shadow_color: "#000000",
+    x: 50,
+    y: 78,
+    width: 24,
+  },
+  {
+    id: "bell_icon",
+    name: "Bell Icon",
+    categories: ["All", "Subscribe", "Icons"],
+    tab: "elements",
+    defaultText: "Bell Reminder",
+    font_family: "Inter",
+    font_size: 22,
+    text_color: "#38BDF8",
+    bg_color: "#0EA5E9",
+    bg_enabled: false,
+    shadow_enabled: true,
+    shadow_color: "#0284C7",
+    x: 78,
+    y: 26,
+    width: 14,
+  },
+  {
+    id: "like_badge",
+    name: "Like Badge",
+    categories: ["All", "Social"],
+    tab: "elements",
+    defaultText: "LIKE",
+    font_family: "Montserrat",
+    font_size: 22,
+    text_color: "#FFFFFF",
+    bg_color: "#2563EB",
+    bg_enabled: true,
+    shadow_enabled: true,
+    shadow_color: "#EC4899",
+    x: 24,
+    y: 76,
+    width: 20,
+  },
+  {
+    id: "curved_arrow",
+    name: "Arrow",
+    categories: ["All", "Icons", "Shapes"],
+    tab: "elements",
+    defaultText: "Arrow",
+    font_family: "Inter",
+    font_size: 20,
+    text_color: "#EF4444",
+    bg_color: "#EF4444",
+    bg_enabled: false,
+    shadow_enabled: true,
+    shadow_color: "#000000",
+    x: 52,
+    y: 44,
+    width: 16,
+  },
+  {
+    id: "brush_stroke",
+    name: "Brush Stroke",
+    categories: ["All", "Titles", "Shapes"],
+    tab: "elements",
+    defaultText: "Highlight",
+    font_family: "Pacifico",
+    font_size: 28,
+    text_color: "#FACC15",
+    bg_color: "#FACC15",
+    bg_enabled: false,
+    shadow_enabled: true,
+    shadow_color: "#000000",
+    x: 52,
+    y: 72,
+    width: 30,
+  },
+  {
+    id: "lower_third",
+    name: "Lower Third",
+    categories: ["All", "Titles", "Social"],
+    tab: "elements",
+    defaultText: "John Doe | Vlogger",
+    font_family: "Inter",
+    font_size: 20,
+    text_color: "#0F172A",
+    bg_color: "#F8FAFC",
+    bg_enabled: true,
+    shadow_enabled: true,
+    shadow_color: "#000000",
+    x: 26,
+    y: 80,
+    width: 30,
+  },
+  {
+    id: "corner_frame",
+    name: "Frame",
+    categories: ["All", "Shapes", "Icons"],
+    tab: "elements",
+    defaultText: "Frame",
+    font_family: "Inter",
+    font_size: 18,
+    text_color: "#FFFFFF",
+    bg_color: "#111827",
+    bg_enabled: false,
+    shadow_enabled: true,
+    shadow_color: "#000000",
+    x: 50,
+    y: 50,
+    width: 60,
+  },
+  {
+    id: "neon_heart",
+    name: "Heart",
+    categories: ["All", "Social", "Icons"],
+    tab: "elements",
+    defaultText: "Heart",
+    font_family: "Inter",
+    font_size: 22,
+    text_color: "#EC4899",
+    bg_color: "#EC4899",
+    bg_enabled: false,
+    shadow_enabled: true,
+    shadow_color: "#DB2777",
+    x: 76,
+    y: 30,
+    width: 15,
+  },
+  {
+    id: "sticker_fire",
+    name: "Trending Fire",
+    categories: ["All", "Social", "Stickers"],
+    tab: "stickers",
+    defaultText: "TRENDING",
+    font_family: "Montserrat",
+    font_size: 22,
+    text_color: "#FFFFFF",
+    bg_color: "#EA580C",
+    bg_enabled: true,
+    shadow_enabled: true,
+    shadow_color: "#000000",
+    x: 78,
+    y: 22,
+    width: 22,
+  },
+  {
+    id: "sticker_live",
+    name: "Live Badge",
+    categories: ["All", "Social", "Stickers"],
+    tab: "stickers",
+    defaultText: "LIVE",
+    font_family: "Inter",
+    font_size: 20,
+    text_color: "#FFFFFF",
+    bg_color: "#DC2626",
+    bg_enabled: true,
+    shadow_enabled: true,
+    shadow_color: "#000000",
+    x: 16,
+    y: 16,
+    width: 16,
+  },
+  {
+    id: "sticker_star",
+    name: "Star Pick",
+    categories: ["All", "Icons", "Stickers"],
+    tab: "stickers",
+    defaultText: "TOP PICK",
+    font_family: "Poppins",
+    font_size: 20,
+    text_color: "#0F172A",
+    bg_color: "#FACC15",
+    bg_enabled: true,
+    shadow_enabled: true,
+    shadow_color: "#000000",
+    x: 80,
+    y: 20,
+    width: 20,
+  },
+];
+
+export interface TextHeadingPreset {
+  id: string;
+  tag: "H1" | "H2" | "H3" | "H4" | "H5" | "H6";
+  label: string;
+  defaultText: string;
+  font_family: string;
+  font_size: number;
+  bold: boolean;
+  previewPx: number;
+  text_color: string;
+}
+
+export const TEXT_HEADING_PRESETS: TextHeadingPreset[] = [
+  {
+    id: "text_h1",
+    tag: "H1",
+    label: "Heading 1",
+    defaultText: "Heading 1",
+    font_family: "Montserrat",
+    font_size: 64,
+    bold: true,
+    previewPx: 20,
+    text_color: "#FFFFFF",
+  },
+  {
+    id: "text_h2",
+    tag: "H2",
+    label: "Heading 2",
+    defaultText: "Heading 2",
+    font_family: "Montserrat",
+    font_size: 52,
+    bold: true,
+    previewPx: 17,
+    text_color: "#F8FAFC",
+  },
+  {
+    id: "text_h3",
+    tag: "H3",
+    label: "Heading 3",
+    defaultText: "Heading 3",
+    font_family: "Poppins",
+    font_size: 40,
+    bold: true,
+    previewPx: 15,
+    text_color: "#F1F5F9",
+  },
+  {
+    id: "text_h4",
+    tag: "H4",
+    label: "Heading 4",
+    defaultText: "Heading 4",
+    font_family: "Poppins",
+    font_size: 32,
+    bold: true,
+    previewPx: 13.5,
+    text_color: "#E2E8F0",
+  },
+  {
+    id: "text_h5",
+    tag: "H5",
+    label: "Heading 5",
+    defaultText: "Heading 5",
+    font_family: "Inter",
+    font_size: 26,
+    bold: false,
+    previewPx: 12,
+    text_color: "#CBD5E1",
+  },
+  {
+    id: "text_h6",
+    tag: "H6",
+    label: "Heading 6",
+    defaultText: "Heading 6",
+    font_family: "Inter",
+    font_size: 20,
+    bold: false,
+    previewPx: 11,
+    text_color: "#94A3B8",
+  },
+];
+
+export type EffectCategory = "All" | "Basic" | "Blur" | "Color" | "Stylize" | "Retro";
+
+export interface VideoEffectPreset {
+  id: string;
+  name: string;
+  categories: EffectCategory[];
+  tab: "effects" | "filters";
+  description: string;
+  cssFilter: string;
+  cssClass: string;
+  warmFlare?: boolean;
+}
+
+export const VIDEO_EFFECT_PRESETS: VideoEffectPreset[] = [
+  {
+    id: "fade",
+    name: "Fade",
+    categories: ["All", "Basic"],
+    tab: "effects",
+    description: "Smooth fade in/out transition.",
+    cssFilter: "none",
+    cssClass: "dv-fx-fade",
+  },
+  {
+    id: "zoom_in",
+    name: "Zoom In",
+    categories: ["All", "Basic"],
+    tab: "effects",
+    description: "Gradual smooth zoom-in motion.",
+    cssFilter: "none",
+    cssClass: "dv-fx-zoom-in",
+  },
+  {
+    id: "zoom_out",
+    name: "Zoom Out",
+    categories: ["All", "Basic"],
+    tab: "effects",
+    description: "Smooth cinematic zoom-out reveal.",
+    cssFilter: "none",
+    cssClass: "dv-fx-zoom-out",
+  },
+  {
+    id: "blur",
+    name: "Blur",
+    categories: ["All", "Blur"],
+    tab: "effects",
+    description: "Soft Gaussian atmospheric depth blur.",
+    cssFilter: "blur(3px)",
+    cssClass: "",
+  },
+  {
+    id: "shake",
+    name: "Shake",
+    categories: ["All", "Stylize"],
+    tab: "effects",
+    description: "Dynamic handheld kinetic camera shake.",
+    cssFilter: "none",
+    cssClass: "dv-fx-shake",
+  },
+  {
+    id: "rotate",
+    name: "Rotate",
+    categories: ["All", "Stylize"],
+    tab: "effects",
+    description: "Subtle rotating tilt framing motion.",
+    cssFilter: "none",
+    cssClass: "dv-fx-rotate",
+  },
+  {
+    id: "glitch",
+    name: "Glitch",
+    categories: ["All", "Stylize"],
+    tab: "effects",
+    description: "Chromatic digital glitch flash pulse.",
+    cssFilter: "contrast(1.18) saturate(1.35)",
+    cssClass: "dv-fx-glitch",
+  },
+  {
+    id: "vintage",
+    name: "Vintage",
+    categories: ["All", "Retro", "Color"],
+    tab: "filters",
+    description: "Warm analog film look & subtle contrast.",
+    cssFilter: "sepia(0.45) contrast(1.12) saturate(1.15)",
+    cssClass: "",
+  },
+  {
+    id: "bw",
+    name: "B&W",
+    categories: ["All", "Color", "Retro"],
+    tab: "filters",
+    description: "Classic crisp high-contrast monochrome.",
+    cssFilter: "grayscale(1) contrast(1.18)",
+    cssClass: "",
+  },
+  {
+    id: "sepia",
+    name: "Sepia",
+    categories: ["All", "Color", "Retro"],
+    tab: "filters",
+    description: "Rich golden archival sepia color grade.",
+    cssFilter: "sepia(0.88) contrast(1.05)",
+    cssClass: "",
+  },
+  {
+    id: "dreamy",
+    name: "Dreamy",
+    categories: ["All", "Blur", "Stylize"],
+    tab: "filters",
+    description: "Soft pastel bloom and glowing highlights.",
+    cssFilter: "blur(1.2px) brightness(1.12) saturate(1.28)",
+    cssClass: "",
+  },
+  {
+    id: "light_leak",
+    name: "Light Leak",
+    categories: ["All", "Color", "Stylize"],
+    tab: "filters",
+    description: "Warm sunset prism flare over frame edges.",
+    cssFilter: "brightness(1.08) saturate(1.25)",
+    cssClass: "",
+    warmFlare: true,
+  },
 ];
 
 export interface CanvasSizePreset {

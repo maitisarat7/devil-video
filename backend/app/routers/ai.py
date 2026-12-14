@@ -5,16 +5,21 @@ from __future__ import annotations
 import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException
 
 from app.config import UPLOADS_DIR, ensure_directories
+from app.dependencies.auth import get_optional_user
 from app.models import (
     Project,
     SilenceRemovalRequest,
     TranscribeRequest,
+    UserProfile,
     VoiceoverGenerateRequest,
     VoiceoverTrackItem,
 )
+from app.services.feature_flags import get_feature_flags
 from app.services.ffmpeg_service import probe_video
 from app.services.silence_service import remove_silence
 from app.services.storage import get_project, resolve_media_path, save_project
@@ -25,7 +30,17 @@ router = APIRouter(prefix="/api/projects", tags=["ai"])
 
 
 @router.post("/{project_id}/transcribe", response_model=Project)
-def api_transcribe_project(project_id: str, payload: TranscribeRequest):
+def api_transcribe_project(
+    project_id: str,
+    payload: TranscribeRequest,
+    user: Optional[UserProfile] = Depends(get_optional_user),
+):
+    flags = get_feature_flags()
+    if user is not None and user.role != "admin" and not flags.free_user_whisper_enabled:
+        raise HTTPException(
+            status_code=403,
+            detail="Cloud Whisper Auto-Captions is disabled for free users by Admin.",
+        )
     try:
         project = get_project(project_id)
     except FileNotFoundError as exc:
@@ -93,7 +108,17 @@ def api_remove_silence(project_id: str, payload: SilenceRemovalRequest):
 
 
 @router.post("/{project_id}/voiceover", response_model=Project)
-def api_generate_voiceover(project_id: str, payload: VoiceoverGenerateRequest):
+def api_generate_voiceover(
+    project_id: str,
+    payload: VoiceoverGenerateRequest,
+    user: Optional[UserProfile] = Depends(get_optional_user),
+):
+    flags = get_feature_flags()
+    if user is not None and user.role != "admin" and not flags.free_user_tts_enabled:
+        raise HTTPException(
+            status_code=403,
+            detail="Cloud Voiceover TTS is disabled for free users by Admin.",
+        )
     ensure_directories()
     try:
         project = get_project(project_id)

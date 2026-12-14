@@ -1,14 +1,25 @@
+import { getAccessToken } from "../lib/supabase";
 import type {
+  AdminOverviewResponse,
+  AuthSessionStatusResponse,
   Capabilities,
   CaptionLanguage,
   ExportResult,
+  FeatureFlagsConfig,
+  MediaAssetRecord,
   Project,
   ProjectSummary,
+  UserProfile,
   WhisperModelSize,
 } from "../types/studio";
 
 async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, init);
+  const token = await getAccessToken();
+  const headers = new Headers(init?.headers || {});
+  if (token && !headers.has("Authorization")) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+  const response = await fetch(url, { ...init, headers });
   if (!response.ok) {
     let detail = `Request failed (${response.status})`;
     try {
@@ -73,6 +84,7 @@ export async function patchProject(
       | "language"
       | "subtitle_style"
       | "transition"
+      | "video_effect"
       | "canvas_transform"
       | "captions"
       | "clips"
@@ -199,4 +211,61 @@ export async function exportProjectMp4(
       body: JSON.stringify(options),
     }
   );
+}
+
+export async function fetchMyAuthStatus(): Promise<AuthSessionStatusResponse> {
+  return apiFetch<AuthSessionStatusResponse>("/api/auth/me");
+}
+
+export async function fetchAdminOverview(): Promise<AdminOverviewResponse> {
+  return apiFetch<AdminOverviewResponse>("/api/admin/overview");
+}
+
+export async function updateAdminUser(
+  userId: string,
+  patch: { role?: "user" | "admin"; is_banned?: boolean; storage_limit_bytes?: number }
+): Promise<UserProfile> {
+  return apiFetch<UserProfile>(`/api/admin/users/${encodeURIComponent(userId)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+}
+
+export async function fetchAdminAssets(
+  sortBy: "size_desc" | "newest" = "size_desc"
+): Promise<MediaAssetRecord[]> {
+  return apiFetch<MediaAssetRecord[]>(
+    `/api/admin/assets?sort_by=${encodeURIComponent(sortBy)}`
+  );
+}
+
+export async function cleanupOrphanAssets(): Promise<{
+  deleted_count: number;
+  freed_bytes: number;
+  deleted_ids: string[];
+}> {
+  return apiFetch<{
+    deleted_count: number;
+    freed_bytes: number;
+    deleted_ids: string[];
+  }>("/api/admin/assets/cleanup-orphans", {
+    method: "POST",
+  });
+}
+
+export async function deleteAdminAsset(assetId: string): Promise<{ deleted: string }> {
+  return apiFetch<{ deleted: string }>(`/api/admin/assets/${encodeURIComponent(assetId)}`, {
+    method: "DELETE",
+  });
+}
+
+export async function updateAdminFeatureFlags(
+  patch: Partial<FeatureFlagsConfig>
+): Promise<FeatureFlagsConfig> {
+  return apiFetch<FeatureFlagsConfig>("/api/admin/feature-flags", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
 }

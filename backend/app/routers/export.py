@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import tempfile
 from pathlib import Path
+from typing import Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 
 from app.config import OUTPUTS_DIR, ensure_directories
-from app.models import ExportRequest, ImportSrtRequest, Project
+from app.dependencies.auth import get_optional_user
+from app.models import ExportRequest, ImportSrtRequest, Project, UserProfile
+from app.services.feature_flags import get_feature_flags
 from app.services.ffmpeg_service import export_video
 from app.services.storage import get_project, resolve_media_path, save_project
 from app.services.subtitle_service import generate_ass, generate_srt, parse_srt
@@ -54,7 +57,17 @@ def api_import_srt(project_id: str, payload: ImportSrtRequest):
 
 
 @router.post("/{project_id}/export")
-def api_export_mp4(project_id: str, payload: ExportRequest):
+def api_export_mp4(
+    project_id: str,
+    payload: ExportRequest,
+    user: Optional[UserProfile] = Depends(get_optional_user),
+):
+    flags = get_feature_flags()
+    if user is not None and user.role != "admin" and not flags.free_user_server_export_enabled:
+        raise HTTPException(
+            status_code=403,
+            detail="Server FFmpeg export is restricted for free users. Use Browser Canvas Export.",
+        )
     ensure_directories()
     try:
         project = get_project(project_id)

@@ -24,7 +24,8 @@ from app.config import (
     has_faster_whisper,
 )
 from app.models import CapabilitiesResponse
-from app.routers import ai, export, projects
+from app.routers import admin, ai, auth, export, projects
+from app.services.feature_flags import get_feature_flags
 from app.services.tts_service import detect_local_tts_engine
 
 
@@ -54,6 +55,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.include_router(auth.router)
+app.include_router(admin.router)
 app.include_router(projects.router)
 app.include_router(ai.router)
 app.include_router(export.router)
@@ -74,6 +77,7 @@ def capabilities():
         local_tts=detect_local_tts_engine(),
         bengali_fonts=detect_bengali_fonts(),
         platform=platform.system(),
+        feature_flags=get_feature_flags(),
     )
 
 

@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlignCenter,
   AlignLeft,
@@ -6,12 +6,17 @@ import {
   ArrowDownToLine,
   ArrowUpToLine,
   Bold,
+  Check,
   ChevronsLeft,
   ChevronsRight,
   Download,
   Eraser,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileUp,
+  Film,
+  Image as ImageIcon,
   Italic,
   Languages,
   Layers,
@@ -31,6 +36,7 @@ import {
   Sparkles,
   Square,
   Trash2,
+  Type,
   Undo2,
   Upload,
   Volume2,
@@ -40,15 +46,24 @@ import {
 import {
   CANVAS_SIZE_PRESETS,
   CAPTION_ANIMATIONS,
+  ELEMENT_LIBRARY_PRESETS,
   FONT_CATALOG,
   FONT_WEIGHT_VARIANTS,
   OVERLAY_BADGE_PRESETS,
   TEMPLATE_CATALOG,
+  TEXT_HEADING_PRESETS,
+  VIDEO_EFFECT_PRESETS,
   VIDEO_TRANSITIONS,
   VOICE_CATALOG,
+  type EffectCategory,
+  type ElementLibraryCategory,
+  type ElementLibraryPreset,
   type FontWeightId,
   type StudioTemplate,
+  type TextHeadingPreset,
+  type VideoEffectPreset,
 } from "../data/catalog";
+import { PanelSkeleton } from "./PanelSkeleton";
 import type {
   BengaliFontInfo,
   BrandWatermarkConfig,
@@ -58,6 +73,7 @@ import type {
   DrawStrokeItem,
   ElementPatternType,
   ElementShapeType,
+  MediaLibraryItem,
   MusicTrackItem,
   OverlayItem,
   Project,
@@ -66,6 +82,7 @@ import type {
   SubtitlePosition,
   SubtitleStyle,
   TransitionConfig,
+  VideoClipItem,
   WatermarkRemovalRegion,
   WhisperModelSize,
 } from "../types/studio";
@@ -134,7 +151,17 @@ interface InspectorPanelProps {
   onPreviewTransition: (xfade: string) => void;
   onSelectProject: (projectId: string) => void;
   onUploadFile: (file: File) => void;
+  onImportMediaFile?: (file: File) => void;
+  mediaLibrary?: MediaLibraryItem[];
+  onAddLibraryMediaToTimeline?: (item: MediaLibraryItem) => void;
   onCreateDemo: () => void;
+  onSwitchTab: (tab: StudioTab) => void;
+  selectedCutIndex?: number | null;
+  onChangeClips?: (clips: VideoClipItem[]) => void;
+  onClearCutIndex?: () => void;
+  onSelectElementItem?: (target: { kind: "element" | "overlay"; id: string }) => void;
+  selectedEffectId?: string | null;
+  onSelectEffectPreset?: (preset: VideoEffectPreset) => void;
 }
 
 const STYLE_PRESETS: Array<{ label: string; patch: Partial<SubtitleStyle> }> = [
@@ -224,8 +251,20 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onPreviewTransition,
   onSelectProject,
   onUploadFile,
+  onImportMediaFile,
+  mediaLibrary = [],
+  onAddLibraryMediaToTimeline,
   onCreateDemo,
+  onSwitchTab,
+  selectedCutIndex = null,
+  onChangeClips,
+  onClearCutIndex,
+  onSelectElementItem,
+  selectedEffectId = null,
+  onSelectEffectPreset,
 }) => {
+  const [panelLoading, setPanelLoading] = useState(true);
+  const [mediaSearch, setMediaSearch] = useState("");
   const [language, setLanguage] = useState<CaptionLanguage>(
     project.language || "auto"
   );
@@ -248,6 +287,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const activeAudioPlayerRef = useRef<HTMLAudioElement | null>(null);
 
   // Elements State
+  const [elementsSubTab, setElementsSubTab] = useState<"elements" | "stickers" | "shapes" | "overlays">("elements");
+  const [elementsSearch, setElementsSearch] = useState("");
+  const [elementsCategory, setElementsCategory] = useState<ElementLibraryCategory>("All");
+  const [effectsSubTab, setEffectsSubTab] = useState<"effects" | "filters">("effects");
+  const [effectsSearch, setEffectsSearch] = useState("");
+  const [effectsCategory, setEffectsCategory] = useState<EffectCategory>("All");
+  const [textSearch, setTextSearch] = useState("");
   const [shapeType, setShapeType] = useState<ElementShapeType>("rect");
   const [patternType, setPatternType] = useState<ElementPatternType>("grid_2x2");
   const [shapeFill, setShapeFill] = useState("#0075FF");
@@ -273,6 +319,12 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const uploadInputRef = useRef<HTMLInputElement>(null);
   const overlayImgInputRef = useRef<HTMLInputElement>(null);
   const musicInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setPanelLoading(true);
+    const t = window.setTimeout(() => setPanelLoading(false), 160);
+    return () => window.clearTimeout(t);
+  }, [activeTab]);
 
   const mergedFonts = useMemo(() => {
     const systemMap = new Map(availableFonts.map((f) => [f.family, f]));
@@ -465,18 +517,20 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   };
 
   const titleMap: Record<StudioTab, string> = {
-    uploads: "Uploads & Projects",
-    templates: `Templates (${TEMPLATE_CATALOG.length})`,
-    canvas: "Canvas Zoom, Pan & Trim",
-    style: "Text, Fonts & Animations",
-    elements: "Shapes & Pattern Maker",
-    draw: "Canvas Draw & Annotate",
-    overlays: "Overlays & Badges",
-    watermark: "Watermark Remover & Brand",
+    uploads: "Media Library",
+    templates: `Stock & Templates (${TEMPLATE_CATALOG.length})`,
+    canvas: "Settings & Canvas Size",
+    text: "Add Text & Headings",
+    style: "Text & Typography",
+    elements: "Elements & Patterns",
+    effects: "Effects & Filters",
+    draw: "Effects • Draw",
+    overlays: "Stickers & Overlays",
+    watermark: "Effects • WM Cut",
     transitions: "Video Transitions (18)",
-    voiceover: "Voiceover Studio (30)",
-    music: "Music & Pixabay Finder",
-    subtitles: `Subtitles (${project.captions.length})`,
+    voiceover: "Audio • Voiceover (30)",
+    music: "Audio • Music",
+    subtitles: `Text • Captions (${project.captions.length})`,
   };
 
   const currentTx =
@@ -486,25 +540,552 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
   const maxDur = Math.max(1, project.metadata.duration || 12);
 
-  return (
-    <aside className="w-[304px] lg:w-[324px] shrink-0 border-r border-white/[0.07] bg-[#16181e] flex flex-col min-h-0 select-none">
-      {/* Header */}
-      <div className="h-11 shrink-0 px-4 border-b border-white/[0.07] flex items-center justify-between">
-        <span className="text-[13px] font-semibold text-zinc-100 truncate">
-          {titleMap[activeTab]}
-        </span>
-        <button
-          type="button"
-          onClick={onToggleOpen}
-          title="Collapse panel"
-          className="p-1 rounded-md text-zinc-400 hover:text-white hover:bg-white/5 transition"
-        >
-          <ChevronsLeft className="w-4 h-4" />
-        </button>
-      </div>
+  const subTabs: Array<{ id: StudioTab; label: string }> | null =
+    activeTab === "uploads" || activeTab === "templates"
+      ? [
+          { id: "uploads", label: "Local Media" },
+          { id: "templates", label: "Stock Media" },
+          { id: "music", label: "Audio" },
+        ]
+      : activeTab === "music" || activeTab === "voiceover"
+      ? [
+          { id: "music", label: "Audio" },
+          { id: "voiceover", label: "Voice (30)" },
+        ]
+      : activeTab === "text" || activeTab === "subtitles" || activeTab === "style"
+      ? [
+          { id: "text", label: "Text" },
+          { id: "subtitles", label: "Captions" },
+          { id: "style", label: "Style" },
+        ]
+      : activeTab === "watermark" || activeTab === "draw"
+      ? [
+          { id: "watermark", label: "WM Cut" },
+          { id: "draw", label: "Draw" },
+        ]
+      : null;
 
-      {/* Body */}
+  const isElementsFamily = activeTab === "elements" || activeTab === "overlays";
+  const isEffectsFamily = activeTab === "effects";
+  const currentElementsSubTab =
+    activeTab === "overlays" ? "overlays" : elementsSubTab;
+
+  const filteredEffectPresets = useMemo(() => {
+    const q = effectsSearch.trim().toLowerCase();
+    return VIDEO_EFFECT_PRESETS.filter((fx) => {
+      if (effectsSubTab === "filters" && fx.tab !== "filters" && fx.id !== "blur" && fx.id !== "dreamy") {
+        return false;
+      }
+      if (effectsCategory !== "All" && !fx.categories.includes(effectsCategory)) {
+        return false;
+      }
+      if (q && !fx.name.toLowerCase().includes(q) && !fx.description.toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+  }, [effectsCategory, effectsSearch, effectsSubTab]);
+
+  const filteredElementPresets = useMemo(() => {
+    const q = elementsSearch.trim().toLowerCase();
+    return ELEMENT_LIBRARY_PRESETS.filter((preset) => {
+      if (currentElementsSubTab === "stickers" && preset.tab !== "stickers" && preset.id !== "bell_icon" && preset.id !== "like_badge" && preset.id !== "neon_heart" && preset.id !== "subscribe_btn") {
+        return false;
+      }
+      if (currentElementsSubTab === "elements" && preset.tab !== "elements") {
+        return false;
+      }
+      if (elementsCategory !== "All" && !preset.categories.includes(elementsCategory)) {
+        return false;
+      }
+      if (q && !preset.name.toLowerCase().includes(q) && !preset.defaultText.toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+  }, [currentElementsSubTab, elementsCategory, elementsSearch]);
+
+  const handleAddElementPreset = (preset: ElementLibraryPreset) => {
+    const start = Number(currentTime.toFixed(2));
+    const end = Number(Math.min(maxDur, Math.max(start + 5.0, start + 1.0)).toFixed(2));
+    const newOv: OverlayItem = {
+      id: `ov-${Date.now()}`,
+      kind: "badge",
+      preset_id: preset.id,
+      label: preset.defaultText,
+      filename: "",
+      x: preset.x,
+      y: preset.y,
+      width: preset.width,
+      opacity: 1,
+      bg_color: preset.bg_color,
+      text_color: preset.text_color,
+      rotation: 0,
+      font_family: preset.font_family,
+      font_size: preset.font_size,
+      bold: false,
+      italic: false,
+      underline: false,
+      align: "center",
+      bg_enabled: preset.bg_enabled,
+      shadow_enabled: preset.shadow_enabled,
+      shadow_color: preset.shadow_color,
+      animation: "none",
+      start,
+      end: end > start ? end : maxDur,
+    };
+    onChangeOverlays([...project.overlays, newOv]);
+    onSelectElementItem?.({ kind: "overlay", id: newOv.id });
+  };
+
+  const handleAddHeadingPreset = (heading: TextHeadingPreset) => {
+    const start = Number(currentTime.toFixed(2));
+    const end = Number(Math.min(maxDur, Math.max(start + 5.0, start + 1.0)).toFixed(2));
+    const newOv: OverlayItem = {
+      id: `ov-${Date.now()}`,
+      kind: "badge",
+      preset_id: heading.id,
+      label: heading.defaultText,
+      filename: "",
+      x: 50,
+      y: 50,
+      width: Math.max(24, Math.min(62, heading.font_size)),
+      opacity: 1,
+      bg_color: "#181826",
+      text_color: heading.text_color,
+      rotation: 0,
+      font_family: heading.font_family,
+      font_size: heading.font_size,
+      bold: heading.bold,
+      italic: false,
+      underline: false,
+      align: "center",
+      bg_enabled: false,
+      shadow_enabled: true,
+      shadow_color: "#000000",
+      animation: "none",
+      start,
+      end: end > start ? end : maxDur,
+    };
+    onChangeOverlays([...project.overlays, newOv]);
+    onSelectElementItem?.({ kind: "overlay", id: newOv.id });
+  };
+
+  const renderElementPresetThumb = (presetId: string) => {
+    switch (presetId) {
+      case "modern_text":
+        return (
+          <div className="flex flex-col items-center justify-center px-1 leading-tight">
+            <span
+              style={{ fontFamily: '"Pacifico", cursive' }}
+              className="text-[11px] text-white drop-shadow"
+            >
+              Your
+            </span>
+            <span
+              style={{ fontFamily: '"Pacifico", cursive' }}
+              className="text-[11px] text-amber-400 -mt-0.5 drop-shadow"
+            >
+              Text Here
+            </span>
+            <svg viewBox="0 0 80 10" className="w-12 h-2 -mt-0.5">
+              <path
+                d="M6 6 Q 40 1, 74 5"
+                fill="none"
+                stroke="#FACC15"
+                strokeWidth="3.5"
+                strokeLinecap="round"
+              />
+            </svg>
+          </div>
+        );
+      case "subscribe_btn":
+        return (
+          <div className="flex items-center gap-0.5 bg-gradient-to-r from-red-600 to-rose-500 rounded-md px-1.5 py-1 shadow">
+            <span className="text-[8px] font-extrabold tracking-wide text-white">
+              SUBSCRIBE
+            </span>
+            <span className="w-3 h-3 rounded-full bg-amber-400 flex items-center justify-center text-[7px]">
+              🔔
+            </span>
+          </div>
+        );
+      case "bell_icon":
+        return (
+          <svg viewBox="0 0 64 64" className="w-10 h-10 drop-shadow-[0_0_8px_rgba(56,189,248,0.85)]">
+            <path
+              d="M32 10a16 16 0 0 0-16 16v11l-4 6h40l-4-6V26a16 16 0 0 0-16-16Z"
+              fill="rgba(56,189,248,0.2)"
+              stroke="#60A5FA"
+              strokeWidth="3.5"
+              strokeLinejoin="round"
+            />
+            <path d="M26 48a6 6 0 0 0 12 0" fill="none" stroke="#93C5FD" strokeWidth="3.5" strokeLinecap="round" />
+            <circle cx="32" cy="8" r="2.5" fill="#93C5FD" />
+          </svg>
+        );
+      case "like_badge":
+        return (
+          <div className="flex items-center rounded-md overflow-hidden shadow">
+            <span className="bg-blue-500 px-1.5 py-1 text-[9px] text-white font-bold">👍</span>
+            <span className="bg-pink-500 px-1.5 py-1 text-[8px] font-black text-white tracking-wide">
+              LIKE
+            </span>
+          </div>
+        );
+      case "curved_arrow":
+        return (
+          <svg viewBox="0 0 64 64" className="w-10 h-10 drop-shadow">
+            <path
+              d="M14 48 Q 20 20, 44 18"
+              fill="none"
+              stroke="#EF4444"
+              strokeWidth="6"
+              strokeLinecap="round"
+            />
+            <polygon points="40,8 56,18 42,29" fill="#EF4444" />
+          </svg>
+        );
+      case "brush_stroke":
+        return (
+          <svg viewBox="0 0 90 42" className="w-14 h-7">
+            <path
+              d="M8 15 L80 11 L75 27 L10 31 Z"
+              fill="#FACC15"
+              stroke="#EAB308"
+              strokeWidth="2"
+              strokeLinejoin="round"
+            />
+            <path d="M6 21 L84 18" stroke="#FDE047" strokeWidth="4" strokeLinecap="round" />
+          </svg>
+        );
+      case "lower_third":
+        return (
+          <div className="w-16 rounded overflow-hidden flex shadow border border-white/15">
+            <div className="w-5 bg-amber-400 flex items-center justify-center text-[9px] text-slate-900 font-bold">
+              👤
+            </div>
+            <div className="flex-1 bg-white px-1 py-1 text-left">
+              <div className="text-[7px] font-bold text-slate-900 leading-none truncate">
+                John Doe
+              </div>
+              <div className="text-[6px] text-slate-500 leading-tight truncate">
+                Vlogger
+              </div>
+            </div>
+          </div>
+        );
+      case "corner_frame":
+        return (
+          <svg viewBox="0 0 64 64" className="w-10 h-10">
+            <path d="M10 22V10H22 M42 10H54V22 M54 42V54H42 M22 54H10V42" fill="none" stroke="#F8FAFC" strokeWidth="4" strokeLinecap="round" />
+          </svg>
+        );
+      case "neon_heart":
+        return (
+          <svg viewBox="0 0 64 64" className="w-10 h-10 drop-shadow-[0_0_8px_rgba(236,72,153,0.75)]">
+            <path
+              d="M32 52 C14 40 10 28 10 21 C10 14 16 9 23 9 C28 9 31 12 32 16 C33 12 36 9 41 9 C48 9 54 14 54 21 C54 28 50 40 32 52 Z"
+              fill="none"
+              stroke="#EC4899"
+              strokeWidth="4"
+            />
+          </svg>
+        );
+      case "sticker_fire":
+        return (
+          <span className="px-2 py-1 rounded-full bg-orange-600 text-white text-[8px] font-black tracking-wide shadow">
+            🔥 TREND
+          </span>
+        );
+      case "sticker_live":
+        return (
+          <span className="px-2 py-1 rounded bg-red-600 text-white text-[9px] font-black tracking-wider shadow">
+            ● LIVE
+          </span>
+        );
+      default:
+        return (
+          <span className="px-2 py-1 rounded bg-amber-400 text-slate-900 text-[8px] font-black tracking-wide shadow">
+            ★ TOP PICK
+          </span>
+        );
+    }
+  };
+
+  return (
+    <aside className="w-[292px] lg:w-[308px] shrink-0 border-r border-[#25253d] bg-[#141422] flex flex-col min-h-0 select-none">
+      {/* Header matching Screenshot 1 & Mockups */}
+      {isEffectsFamily ? (
+        <div
+          data-testid="effects-subtabs"
+          className="h-10 shrink-0 px-3 border-b border-[#25253d] flex items-center justify-between gap-2"
+        >
+          <div className="flex items-center gap-3.5 text-xs font-medium">
+            {(
+              [
+                { id: "effects", label: "Effects" },
+                { id: "filters", label: "Filters" },
+                { id: "overlays", label: "Overlays" },
+                { id: "elements", label: "Elements" },
+              ] as const
+            ).map((st) => {
+              const act =
+                (st.id === "effects" && effectsSubTab === "effects") ||
+                (st.id === "filters" && effectsSubTab === "filters");
+              return (
+                <button
+                  key={st.id}
+                  type="button"
+                  data-testid={`effects-subtab-${st.id}`}
+                  onClick={() => {
+                    if (st.id === "overlays") {
+                      onSwitchTab("overlays");
+                    } else if (st.id === "elements") {
+                      onSwitchTab("elements");
+                    } else {
+                      setEffectsSubTab(st.id);
+                    }
+                  }}
+                  className={`relative py-2.5 transition ${
+                    act ? "text-white font-semibold" : "text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  {st.label}
+                  {act && (
+                    <span className="absolute bottom-0 inset-x-0 h-[2px] rounded-full bg-[#6c5ce7]" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            onClick={onToggleOpen}
+            title="Collapse panel"
+            className="p-1 rounded-md text-zinc-400 hover:text-white hover:bg-white/5 transition"
+          >
+            <ChevronsLeft className="w-4 h-4" />
+          </button>
+        </div>
+      ) : isElementsFamily ? (
+        <div
+          data-testid="elements-subtabs"
+          className="h-10 shrink-0 px-3 border-b border-[#25253d] flex items-center justify-between gap-2"
+        >
+          <div className="flex items-center gap-3.5 text-xs font-medium">
+            {(
+              [
+                { id: "elements", label: "Elements" },
+                { id: "stickers", label: "Stickers" },
+                { id: "shapes", label: "Shapes" },
+                { id: "overlays", label: "Overlays" },
+              ] as const
+            ).map((st) => {
+              const act = currentElementsSubTab === st.id;
+              return (
+                <button
+                  key={st.id}
+                  type="button"
+                  data-testid={`elements-subtab-${st.id}`}
+                  onClick={() => {
+                    setElementsSubTab(st.id);
+                    if (st.id === "overlays") {
+                      onSwitchTab("overlays");
+                    } else if (activeTab !== "elements") {
+                      onSwitchTab("elements");
+                    }
+                  }}
+                  className={`relative py-2.5 transition ${
+                    act ? "text-white font-semibold" : "text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  {st.label}
+                  {act && (
+                    <span className="absolute bottom-0 inset-x-0 h-[2px] rounded-full bg-[#6c5ce7]" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            onClick={onToggleOpen}
+            title="Collapse panel"
+            className="p-1 rounded-md text-zinc-400 hover:text-white hover:bg-white/5 transition"
+          >
+            <ChevronsLeft className="w-4 h-4" />
+          </button>
+        </div>
+      ) : subTabs ? (
+        <div className="h-10 shrink-0 px-3 border-b border-[#25253d] flex items-center justify-between gap-2">
+          <div className="flex items-center gap-4 text-xs font-medium">
+            {subTabs.map((st) => {
+              const act = activeTab === st.id;
+              return (
+                <button
+                  key={st.id}
+                  type="button"
+                  onClick={() => onSwitchTab(st.id)}
+                  className={`relative py-2.5 transition ${
+                    act ? "text-white font-semibold" : "text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  {st.label}
+                  {act && (
+                    <span className="absolute bottom-0 inset-x-0 h-[2px] rounded-full bg-[#6c5ce7]" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            onClick={onToggleOpen}
+            title="Collapse panel"
+            className="p-1 rounded-md text-zinc-400 hover:text-white hover:bg-white/5 transition"
+          >
+            <ChevronsLeft className="w-4 h-4" />
+          </button>
+        </div>
+      ) : (
+        <div className="h-10 shrink-0 px-4 border-b border-[#25253d] flex items-center justify-between">
+          <span className="text-xs font-semibold text-zinc-100 truncate">
+            {titleMap[activeTab]}
+          </span>
+          <button
+            type="button"
+            onClick={onToggleOpen}
+            title="Collapse panel"
+            className="p-1 rounded-md text-zinc-400 hover:text-white hover:bg-white/5 transition"
+          >
+            <ChevronsLeft className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Body (shows Skeleton Loader outside Canvas & Timeline during loads/tab transitions) */}
       <div className="flex-1 min-h-0 overflow-y-auto">
+        {panelLoading ||
+        isBusy === "load" ||
+        isBusy === "upload" ||
+        isBusy === "demo" ||
+        isBusy === "transcribe" ||
+        isBusy === "voice" ? (
+          <PanelSkeleton
+            variant={
+              activeTab === "uploads" ||
+              activeTab === "effects" ||
+              activeTab === "elements" ||
+              activeTab === "transitions"
+                ? "grid"
+                : "list"
+            }
+            columns={activeTab === "uploads" ? 2 : 3}
+          />
+        ) : (
+          <>
+        {/* ==================== EFFECTS & FILTERS GALLERY ==================== */}
+        {activeTab === "effects" && (
+          <div data-testid="left-effects-panel" className="p-3.5 space-y-3">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                data-testid="effects-search-input"
+                value={effectsSearch}
+                onChange={(e) => setEffectsSearch(e.target.value)}
+                placeholder="Search effects..."
+                className="w-full bg-[#1a1a2e] border border-[#2c2c48] focus:border-[#6c5ce7] rounded-lg pl-8 pr-3 py-1.5 text-xs text-white placeholder:text-zinc-500 outline-none transition"
+              />
+            </div>
+
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+              {(["All", "Basic", "Blur", "Color", "Stylize", "Retro"] as EffectCategory[]).map(
+                (cat) => {
+                  const act = effectsCategory === cat;
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      data-testid={`effects-cat-${cat.toLowerCase()}`}
+                      onClick={() => setEffectsCategory(cat)}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium shrink-0 transition ${
+                        act
+                          ? "bg-[#6c5ce7] text-white shadow"
+                          : "bg-[#1e1e33] text-zinc-300 hover:bg-[#272742]"
+                      }`}
+                    >
+                      {cat}
+                    </button>
+                  );
+                }
+              )}
+              <button
+                type="button"
+                onClick={() => onSwitchTab("watermark")}
+                className="px-2 py-1 rounded-md text-[10px] font-medium shrink-0 bg-[#1e1e33] text-zinc-400 hover:text-white border border-white/[0.06]"
+              >
+                WM Cut
+              </button>
+              <button
+                type="button"
+                onClick={() => onSwitchTab("draw")}
+                className="px-2 py-1 rounded-md text-[10px] font-medium shrink-0 bg-[#1e1e33] text-zinc-400 hover:text-white border border-white/[0.06]"
+              >
+                Draw
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              {filteredEffectPresets.map((fx) => {
+                const isSelectedFx =
+                  selectedEffectId === fx.id ||
+                  project.video_effect?.effect_id === fx.id;
+                return (
+                  <button
+                    key={fx.id}
+                    type="button"
+                    data-testid={`effect-card-${fx.id}`}
+                    onClick={() => onSelectEffectPreset?.(fx)}
+                    className="group flex flex-col items-center text-center gap-1"
+                  >
+                    <div
+                      className={`relative w-full aspect-square rounded-xl overflow-hidden border transition ${
+                        isSelectedFx
+                          ? "border-[#6c5ce7] ring-1 ring-[#6c5ce7]/60 shadow-[0_0_12px_rgba(108,92,231,0.3)]"
+                          : "border-[#2a2a44] group-hover:border-[#6c5ce7]/70"
+                      }`}
+                    >
+                      {/* Sunset silhouette miniature matching Effects preview */}
+                      <div
+                        style={{
+                          filter: fx.cssFilter,
+                        }}
+                        className="w-full h-full bg-gradient-to-b from-indigo-500 via-fuchsia-500 to-amber-400 relative flex items-end justify-center"
+                      >
+                        <div className="absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-slate-950/90 via-indigo-950/45 to-transparent" />
+                        <div className="relative z-10 w-5 h-7 rounded-t-full bg-slate-950/95 mb-1.5" />
+                        <div className="absolute top-2.5 w-3.5 h-3.5 rounded-full bg-amber-200/80 blur-[1px]" />
+                      </div>
+                      {fx.warmFlare && (
+                        <div className="pointer-events-none absolute inset-0 bg-gradient-to-tr from-transparent via-amber-400/20 to-rose-500/45" />
+                      )}
+                      {isSelectedFx && (
+                        <span className="absolute top-1 right-1 w-4 h-4 rounded-full bg-[#6c5ce7] text-white flex items-center justify-center shadow z-20">
+                          <Check className="w-2.5 h-2.5" />
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-[10px] text-zinc-300 group-hover:text-white leading-tight truncate w-full">
+                      {fx.name}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {/* ==================== TEMPLATES (#4) ==================== */}
         {activeTab === "templates" && (
           <div className="p-4 space-y-3">
@@ -560,177 +1141,305 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </div>
         )}
 
-        {/* ==================== ELEMENTS & SHAPE PATTERNS (#3) ==================== */}
+        {/* ==================== ELEMENTS, STICKERS, SHAPES LIBRARY ==================== */}
         {activeTab === "elements" && (
-          <div className="p-4 space-y-3.5">
-            <div className="text-[11px] text-zinc-400">
-              Create single shapes or multi-tile geometric patterns, then drag anywhere on the canvas.
-            </div>
-
-            <div className="space-y-2">
-              <div className="text-[11px] font-medium text-zinc-300">Shape</div>
-              <div className="grid grid-cols-4 gap-1.5 text-[11px]">
-                {(
-                  ["rect", "circle", "pill", "star", "triangle", "arrow", "line"] as ElementShapeType[]
-                ).map((s) => (
-                  <button
-                    key={s}
-                    type="button"
-                    onClick={() => setShapeType(s)}
-                    className={`py-1.5 rounded-lg border capitalize transition ${
-                      shapeType === s
-                        ? "bg-[#0075ff]/20 border-[#0075ff] text-white"
-                        : "bg-[#1c1f26] border-white/[0.06] text-zinc-300"
-                    }`}
-                  >
-                    {s}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="space-y-2">
-              <div className="text-[11px] font-medium text-zinc-300">Pattern Mode</div>
-              <div className="grid grid-cols-3 gap-1.5 text-[10px]">
-                {(
-                  [
-                    { id: "single", label: "Single" },
-                    { id: "grid_2x2", label: "2×2 Grid" },
-                    { id: "grid_3x3", label: "3×3 Grid" },
-                    { id: "dots", label: "Dot Matrix" },
-                    { id: "stripes", label: "Stripes" },
-                    { id: "frame", label: "Border Frame" },
-                  ] as Array<{ id: ElementPatternType; label: string }>
-                ).map((pat) => (
-                  <button
-                    key={pat.id}
-                    type="button"
-                    onClick={() => setPatternType(pat.id)}
-                    className={`py-1.5 px-2 rounded-lg border transition ${
-                      patternType === pat.id
-                        ? "bg-[#0075ff]/20 border-[#0075ff] text-white"
-                        : "bg-[#1c1f26] border-white/[0.06] text-zinc-300"
-                    }`}
-                  >
-                    {pat.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2 text-[11px]">
-              <label className="bg-[#1c1f26] border border-white/[0.06] rounded-lg px-2.5 py-1.5 flex items-center justify-between">
-                <span className="text-zinc-400">Fill</span>
-                <input
-                  type="color"
-                  value={shapeFill}
-                  onChange={(e) => setShapeFill(e.target.value)}
-                  className="w-6 h-6 rounded bg-transparent border-0 cursor-pointer"
-                />
-              </label>
-              <label className="bg-[#1c1f26] border border-white/[0.06] rounded-lg px-2.5 py-1.5 flex items-center justify-between">
-                <span className="text-zinc-400">Stroke</span>
-                <input
-                  type="color"
-                  value={shapeStroke}
-                  onChange={(e) => setShapeStroke(e.target.value)}
-                  className="w-6 h-6 rounded bg-transparent border-0 cursor-pointer"
-                />
-              </label>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2 text-[11px]">
-              <label className="bg-[#1c1f26] border border-white/[0.06] rounded-lg px-2.5 py-1.5">
-                <div className="flex justify-between text-zinc-400 mb-1">
-                  <span>Opacity</span>
-                  <span>{Math.round(shapeOpacity * 100)}%</span>
+          <div data-testid="left-elements-panel" className="p-3.5 space-y-3">
+            {(currentElementsSubTab === "elements" ||
+              currentElementsSubTab === "stickers") && (
+              <>
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    data-testid="elements-search-input"
+                    value={elementsSearch}
+                    onChange={(e) => setElementsSearch(e.target.value)}
+                    placeholder="Search elements..."
+                    className="w-full bg-[#1a1a2e] border border-[#2c2c48] focus:border-[#6c5ce7] rounded-lg pl-8 pr-3 py-1.5 text-xs text-white placeholder:text-zinc-500 outline-none transition"
+                  />
                 </div>
-                <input
-                  type="range"
-                  min={0.1}
-                  max={1}
-                  step={0.05}
-                  value={shapeOpacity}
-                  onChange={(e) => setShapeOpacity(parseFloat(e.target.value))}
-                  className="w-full accent-[#0075ff]"
-                />
-              </label>
-              <label className="bg-[#1c1f26] border border-white/[0.06] rounded-lg px-2.5 py-1.5">
-                <div className="flex justify-between text-zinc-400 mb-1">
-                  <span>Duration</span>
-                  <span>{shapeDuration.toFixed(1)}s</span>
+
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+                  {(
+                    ["All", "Titles", "Social", "Subscribe", "Icons"] as ElementLibraryCategory[]
+                  ).map((cat) => {
+                    const activeCat = elementsCategory === cat;
+                    return (
+                      <button
+                        key={cat}
+                        type="button"
+                        data-testid={`elements-cat-${cat.toLowerCase()}`}
+                        onClick={() => setElementsCategory(cat)}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-medium shrink-0 transition ${
+                          activeCat
+                            ? "bg-[#6c5ce7] text-white shadow"
+                            : "bg-[#1e1e33] text-zinc-300 hover:bg-[#272742]"
+                        }`}
+                      >
+                        {cat}
+                      </button>
+                    );
+                  })}
                 </div>
-                <input
-                  type="range"
-                  min={0.5}
-                  max={maxDur}
-                  step={0.5}
-                  value={shapeDuration}
-                  onChange={(e) => setShapeDuration(parseFloat(e.target.value))}
-                  className="w-full accent-[#0075ff]"
-                />
-              </label>
-            </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                const start = Number(currentTime.toFixed(2));
-                const end = Number(Math.min(maxDur, start + shapeDuration).toFixed(2));
-                const newEl: ShapeElementItem = {
-                  id: `el-${Date.now()}`,
-                  shape: shapeType,
-                  pattern: patternType,
-                  fill_color: shapeFill,
-                  stroke_color: shapeStroke,
-                  opacity: shapeOpacity,
-                  x: 50,
-                  y: 45,
-                  width: patternType === "frame" ? 88 : 28,
-                  height: patternType === "frame" ? 84 : 24,
-                  rotation: 0,
-                  start,
-                  end: end > start ? end : start + 1,
-                };
-                onChangeElements([...project.elements, newEl]);
-              }}
-              className="w-full py-2 rounded-lg bg-[#0075ff] hover:bg-[#1a84ff] text-xs font-semibold text-white flex items-center justify-center gap-1.5 transition"
-            >
-              <Shapes className="w-3.5 h-3.5" />
-              Add Shape Pattern to Canvas
-            </button>
+                <div className="grid grid-cols-3 gap-2">
+                  {filteredElementPresets.map((preset) => {
+                    const isUsed = project.overlays.some(
+                      (o) => o.preset_id === preset.id
+                    );
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        data-testid={`element-preset-${preset.id}`}
+                        onClick={() => handleAddElementPreset(preset)}
+                        className="group flex flex-col items-center text-center gap-1"
+                      >
+                        <div
+                          className={`relative w-full aspect-square rounded-xl flex items-center justify-center overflow-hidden bg-[#1a1a2e] border transition ${
+                            isUsed
+                              ? "border-[#6c5ce7] ring-1 ring-[#6c5ce7]/50 shadow-[0_0_12px_rgba(108,92,231,0.22)]"
+                              : "border-[#2a2a44] group-hover:border-[#6c5ce7]/70 group-hover:bg-[#20203a]"
+                          }`}
+                        >
+                          {isUsed && (
+                            <span className="absolute top-1 right-1 w-4 h-4 rounded-full bg-[#6c5ce7] text-white flex items-center justify-center shadow z-10">
+                              <Check className="w-2.5 h-2.5" />
+                            </span>
+                          )}
+                          {renderElementPresetThumb(preset.id)}
+                        </div>
+                        <span className="text-[10px] text-zinc-300 group-hover:text-white leading-tight line-clamp-1">
+                          {preset.name}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
 
-            <div className="space-y-1.5 pt-1">
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-                Canvas Elements ({project.elements.length})
-              </div>
-              {project.elements.map((el) => (
-                <div
-                  key={el.id}
-                  onClick={() => onSeek(el.start)}
-                  className="rounded-lg bg-[#1c1f26] border border-white/[0.06] p-2 flex items-center justify-between gap-2 cursor-pointer"
-                >
-                  <div className="min-w-0">
-                    <div className="text-xs font-medium text-zinc-200 capitalize truncate">
-                      {el.shape} ({el.pattern})
-                    </div>
-                    <div className="text-[10px] font-mono text-zinc-400">
-                      {formatTimecode(el.start)} → {formatTimecode(el.end)} • X:{Math.round(el.x)}% Y:{Math.round(el.y)}%
-                    </div>
+                {filteredElementPresets.length === 0 && (
+                  <div className="py-6 text-center text-[11px] text-zinc-500">
+                    No matching elements. Clear filters to view all presets.
                   </div>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onChangeElements(project.elements.filter((item) => item.id !== el.id));
-                    }}
-                    className="p-1 text-zinc-500 hover:text-rose-400"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                )}
+
+                {project.overlays.length > 0 && (
+                  <div className="pt-2 border-t border-[#25253d] space-y-1.5">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                      On Canvas ({project.overlays.length})
+                    </div>
+                    {project.overlays.map((ov) => (
+                      <div
+                        key={ov.id}
+                        onClick={() => {
+                          onSeek(ov.start);
+                          onSelectElementItem?.({ kind: "overlay", id: ov.id });
+                        }}
+                        className="rounded-lg bg-[#1b1b2e] border border-[#2c2c48] hover:border-[#6c5ce7]/60 px-2.5 py-1.5 flex items-center justify-between gap-2 cursor-pointer"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-medium text-zinc-100 truncate">
+                            {ov.label}
+                          </div>
+                          <div className="text-[9px] font-mono text-zinc-400">
+                            {formatTimecode(ov.start)}–{formatTimecode(ov.end)}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onChangeOverlays(
+                              project.overlays.filter((i) => i.id !== ov.id)
+                            );
+                          }}
+                          className="p-1 text-zinc-500 hover:text-rose-400"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+
+            {currentElementsSubTab === "shapes" && (
+              <div className="space-y-3.5">
+                <div className="text-[11px] text-zinc-400">
+                  Create single shapes or geometric patterns, then style & animate them on the right.
                 </div>
-              ))}
-            </div>
+
+                <div className="space-y-2">
+                  <div className="text-[11px] font-medium text-zinc-300">Shape</div>
+                  <div className="grid grid-cols-4 gap-1.5 text-[11px]">
+                    {(
+                      ["rect", "circle", "pill", "star", "triangle", "arrow", "line"] as ElementShapeType[]
+                    ).map((s) => (
+                      <button
+                        key={s}
+                        type="button"
+                        onClick={() => setShapeType(s)}
+                        className={`py-1.5 rounded-lg border capitalize transition ${
+                          shapeType === s
+                            ? "bg-[#6c5ce7]/25 border-[#6c5ce7] text-white"
+                            : "bg-[#1b1b2e] border-[#2c2c48] text-zinc-300"
+                        }`}
+                      >
+                        {s}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="text-[11px] font-medium text-zinc-300">Pattern Mode</div>
+                  <div className="grid grid-cols-3 gap-1.5 text-[10px]">
+                    {(
+                      [
+                        { id: "single", label: "Single" },
+                        { id: "grid_2x2", label: "2×2 Grid" },
+                        { id: "grid_3x3", label: "3×3 Grid" },
+                        { id: "dots", label: "Dot Matrix" },
+                        { id: "stripes", label: "Stripes" },
+                        { id: "frame", label: "Border Frame" },
+                      ] as Array<{ id: ElementPatternType; label: string }>
+                    ).map((pat) => (
+                      <button
+                        key={pat.id}
+                        type="button"
+                        onClick={() => setPatternType(pat.id)}
+                        className={`py-1.5 px-2 rounded-lg border transition ${
+                          patternType === pat.id
+                            ? "bg-[#6c5ce7]/25 border-[#6c5ce7] text-white"
+                            : "bg-[#1b1b2e] border-[#2c2c48] text-zinc-300"
+                        }`}
+                      >
+                        {pat.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 text-[11px]">
+                  <label className="bg-[#1b1b2e] border border-[#2c2c48] rounded-lg px-2.5 py-1.5 flex items-center justify-between">
+                    <span className="text-zinc-400">Fill</span>
+                    <input
+                      type="color"
+                      value={shapeFill}
+                      onChange={(e) => setShapeFill(e.target.value)}
+                      className="w-6 h-6 rounded bg-transparent border-0 cursor-pointer"
+                    />
+                  </label>
+                  <label className="bg-[#1b1b2e] border border-[#2c2c48] rounded-lg px-2.5 py-1.5 flex items-center justify-between">
+                    <span className="text-zinc-400">Stroke</span>
+                    <input
+                      type="color"
+                      value={shapeStroke}
+                      onChange={(e) => setShapeStroke(e.target.value)}
+                      className="w-6 h-6 rounded bg-transparent border-0 cursor-pointer"
+                    />
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 text-[11px]">
+                  <label className="bg-[#1b1b2e] border border-[#2c2c48] rounded-lg px-2.5 py-1.5">
+                    <div className="flex justify-between text-zinc-400 mb-1">
+                      <span>Opacity</span>
+                      <span>{Math.round(shapeOpacity * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.1}
+                      max={1}
+                      step={0.05}
+                      value={shapeOpacity}
+                      onChange={(e) => setShapeOpacity(parseFloat(e.target.value))}
+                      className="w-full accent-[#6c5ce7]"
+                    />
+                  </label>
+                  <label className="bg-[#1b1b2e] border border-[#2c2c48] rounded-lg px-2.5 py-1.5">
+                    <div className="flex justify-between text-zinc-400 mb-1">
+                      <span>Duration</span>
+                      <span>{shapeDuration.toFixed(1)}s</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.5}
+                      max={maxDur}
+                      step={0.5}
+                      value={shapeDuration}
+                      onChange={(e) => setShapeDuration(parseFloat(e.target.value))}
+                      className="w-full accent-[#6c5ce7]"
+                    />
+                  </label>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const start = Number(currentTime.toFixed(2));
+                    const end = Number(Math.min(maxDur, start + shapeDuration).toFixed(2));
+                    const newEl: ShapeElementItem = {
+                      id: `el-${Date.now()}`,
+                      label: `${shapeType} (${patternType})`,
+                      shape: shapeType,
+                      pattern: patternType,
+                      fill_color: shapeFill,
+                      stroke_color: shapeStroke,
+                      opacity: shapeOpacity,
+                      x: 50,
+                      y: 45,
+                      width: patternType === "frame" ? 88 : 28,
+                      height: patternType === "frame" ? 84 : 24,
+                      rotation: 0,
+                      start,
+                      end: end > start ? end : start + 1,
+                    };
+                    onChangeElements([...project.elements, newEl]);
+                    onSelectElementItem?.({ kind: "element", id: newEl.id });
+                  }}
+                  className="w-full py-2 rounded-lg bg-[#6c5ce7] hover:bg-[#5f4de0] text-xs font-semibold text-white flex items-center justify-center gap-1.5 transition"
+                >
+                  <Shapes className="w-3.5 h-3.5" />
+                  Add Shape Pattern to Canvas
+                </button>
+
+                <div className="space-y-1.5 pt-1">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                    Canvas Shapes ({project.elements.length})
+                  </div>
+                  {project.elements.map((el) => (
+                    <div
+                      key={el.id}
+                      onClick={() => {
+                        onSeek(el.start);
+                        onSelectElementItem?.({ kind: "element", id: el.id });
+                      }}
+                      className="rounded-lg bg-[#1b1b2e] border border-[#2c2c48] p-2 flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-zinc-200 capitalize truncate">
+                          {el.label || `${el.shape} (${el.pattern})`}
+                        </div>
+                        <div className="text-[10px] font-mono text-zinc-400">
+                          {formatTimecode(el.start)} → {formatTimecode(el.end)} • X:{Math.round(el.x)}% Y:{Math.round(el.y)}%
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onChangeElements(project.elements.filter((item) => item.id !== el.id));
+                        }}
+                        className="p-1 text-zinc-500 hover:text-rose-400"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -1060,15 +1769,21 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
         {/* ==================== WATERMARK REMOVER & BRAND WATERMARK (#10) ==================== */}
         {activeTab === "watermark" && (
-          <div className="p-4 space-y-4">
+          <div className="p-3 space-y-3" data-testid="watermark-panel">
             <div className="space-y-2">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-white flex items-center gap-1.5">
                   <Eraser className="w-3.5 h-3.5 text-emerald-400" />
-                  Watermark Remover (FFmpeg delogo)
+                  Watermark Cut
+                  {project.watermark_removals.length > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full bg-emerald-500/15 text-emerald-300 text-[10px] font-mono">
+                      {project.watermark_removals.length}
+                    </span>
+                  )}
                 </span>
                 <button
                   type="button"
+                  data-testid="add-wm-box-btn"
                   onClick={() =>
                     onChangeWatermarkRemovals([
                       ...project.watermark_removals,
@@ -1076,33 +1791,94 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         id: `wm-${Date.now()}`,
                         enabled: true,
                         mode: "delogo",
-                        x: 76,
-                        y: 80,
-                        width: 20,
-                        height: 12,
+                        x: 78,
+                        y: 84,
+                        width: 18,
+                        height: 11,
                         blur_strength: 14,
                       },
                     ])
                   }
-                  className="px-2 py-1 rounded bg-[#0075ff] hover:bg-[#1a84ff] text-[11px] font-semibold text-white"
+                  className="px-2 py-1 rounded-md bg-[#0075ff] hover:bg-[#1a84ff] text-[10px] font-semibold text-white flex items-center gap-1"
                 >
-                  + Add Cut Box
+                  <Plus className="w-3 h-3" /> Add Box
                 </button>
               </div>
-              <p className="text-[11px] text-zinc-400">
-                Place & drag a Watermark Removal box over any corner logo on the video preview. FFmpeg removes it cleanly via <code className="text-zinc-200">delogo</code> / blur patch on export.
-              </p>
 
-              {project.watermark_removals.map((wm, idx) => (
-                <div
-                  key={wm.id}
-                  className="rounded-xl bg-[#1c1f26] border border-white/[0.07] p-3 space-y-2"
-                >
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-emerald-300">
-                      Remover Box #{idx + 1}
-                    </span>
-                    <div className="flex items-center gap-2">
+              {/* 1-Click Corner Remover Presets */}
+              <div className="grid grid-cols-4 gap-1" data-testid="wm-corner-presets">
+                {[
+                  { label: "Top-L", x: 3, y: 4 },
+                  { label: "Top-R", x: 79, y: 4 },
+                  { label: "Bot-L", x: 3, y: 85 },
+                  { label: "Bot-R", x: 79, y: 85 },
+                ].map((c) => (
+                  <button
+                    key={c.label}
+                    type="button"
+                    data-testid={`wm-preset-${c.label.toLowerCase()}`}
+                    onClick={() =>
+                      onChangeWatermarkRemovals([
+                        ...project.watermark_removals,
+                        {
+                          id: `wm-${Date.now()}`,
+                          enabled: true,
+                          mode: "delogo",
+                          x: c.x,
+                          y: c.y,
+                          width: 18,
+                          height: 11,
+                          blur_strength: 16,
+                        },
+                      ])
+                    }
+                    className="py-1 rounded bg-[#181b22] hover:bg-emerald-500/15 border border-white/[0.06] hover:border-emerald-400/50 text-[10px] font-medium text-zinc-300 hover:text-emerald-200 transition"
+                  >
+                    + {c.label}
+                  </button>
+                ))}
+              </div>
+
+              {project.watermark_removals.length === 0 && (
+                <div className="rounded-lg bg-[#171a21] border border-dashed border-white/[0.08] px-2.5 py-2 text-[10px] text-zinc-400">
+                  Click a corner above or <strong className="text-zinc-200">Add Box</strong>, then drag/resize over the logo on video.
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                {project.watermark_removals.map((wm, idx) => (
+                  <div
+                    key={wm.id}
+                    data-testid={`wm-card-${idx}`}
+                    className={`rounded-lg border p-2 space-y-1.5 transition ${
+                      wm.enabled
+                        ? "bg-[#1a1d24] border-emerald-500/25"
+                        : "bg-[#15171d] border-white/[0.05] opacity-60"
+                    }`}
+                  >
+                    {/* Compact Row 1: Visibility, Index, Mode, Blur/Delogo Strength, Delete */}
+                    <div className="flex items-center gap-1.5 text-[10px]">
+                      <button
+                        type="button"
+                        title={wm.enabled ? "Hide box" : "Show box"}
+                        onClick={() =>
+                          onChangeWatermarkRemovals(
+                            project.watermark_removals.map((item) =>
+                              item.id === wm.id ? { ...item, enabled: !item.enabled } : item
+                            )
+                          )
+                        }
+                        className={`p-1 rounded ${
+                          wm.enabled
+                            ? "text-emerald-300 bg-emerald-500/15"
+                            : "text-zinc-500 bg-white/5"
+                        }`}
+                      >
+                        {wm.enabled ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                      </button>
+                      <span className="font-mono font-semibold text-emerald-300 shrink-0">
+                        #{idx + 1}
+                      </span>
                       <select
                         value={wm.mode}
                         onChange={(e) =>
@@ -1117,71 +1893,147 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                             )
                           )
                         }
-                        className="bg-[#111317] border border-white/10 rounded px-1.5 py-0.5 text-[11px] text-zinc-200"
+                        className="bg-[#111317] border border-white/10 rounded px-1 py-0.5 text-[10px] text-zinc-200 outline-none"
                       >
-                        <option value="delogo">FFmpeg Delogo</option>
-                        <option value="blur">Gaussian Blur</option>
-                        <option value="fill">Mask Fill</option>
+                        <option value="delogo">Delogo</option>
+                        <option value="blur">Blur</option>
+                        <option value="fill">Mask</option>
                       </select>
+
+                      {wm.mode !== "fill" ? (
+                        <div className="flex-1 flex items-center gap-1 min-w-0">
+                          <input
+                            type="range"
+                            min={4}
+                            max={36}
+                            value={wm.blur_strength}
+                            onChange={(e) =>
+                              onChangeWatermarkRemovals(
+                                project.watermark_removals.map((item) =>
+                                  item.id === wm.id
+                                    ? { ...item, blur_strength: Number(e.target.value) }
+                                    : item
+                                )
+                              )
+                            }
+                            className="w-full accent-emerald-400 h-1 cursor-pointer"
+                            title="Blur / Delogo Strength"
+                          />
+                          <span className="font-mono text-[9px] text-zinc-400 w-6 text-right shrink-0">
+                            {wm.blur_strength}
+                          </span>
+                        </div>
+                      ) : (
+                        <span className="flex-1 text-[9px] text-zinc-500 px-1">Solid mask</span>
+                      )}
+
                       <button
                         type="button"
+                        data-testid={`wm-delete-${idx}`}
                         onClick={() =>
                           onChangeWatermarkRemovals(
                             project.watermark_removals.filter((item) => item.id !== wm.id)
                           )
                         }
-                        className="text-zinc-500 hover:text-rose-400"
+                        className="p-0.5 text-zinc-500 hover:text-rose-400 shrink-0"
+                        title="Remove box"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Trash2 className="w-3 h-3" />
                       </button>
                     </div>
-                  </div>
 
-                  <div className="grid grid-cols-2 gap-2 text-[10px] font-mono">
-                    <label className="bg-[#111317] rounded px-2 py-1 flex justify-between">
-                      <span>W%</span>
-                      <input
-                        type="number"
-                        min={4}
-                        max={80}
-                        value={Math.round(wm.width)}
-                        onChange={(e) =>
-                          onChangeWatermarkRemovals(
-                            project.watermark_removals.map((item) =>
-                              item.id === wm.id
-                                ? { ...item, width: Math.max(4, Math.min(80, Number(e.target.value) || 18)) }
-                                : item
+                    {/* Compact Row 2: Inline 4-Column X% Y% W% H% */}
+                    <div className="grid grid-cols-4 gap-1 text-[10px] font-mono">
+                      <label className="bg-[#111317] border border-white/[0.05] rounded px-1.5 py-0.5 flex items-center justify-between">
+                        <span className="text-zinc-500">X</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={96}
+                          value={Math.round(wm.x)}
+                          onChange={(e) =>
+                            onChangeWatermarkRemovals(
+                              project.watermark_removals.map((item) =>
+                                item.id === wm.id
+                                  ? {
+                                      ...item,
+                                      x: Math.max(0, Math.min(100 - item.width, Number(e.target.value) || 0)),
+                                    }
+                                  : item
+                              )
                             )
-                          )
-                        }
-                        className="w-10 bg-transparent text-right text-white outline-none"
-                      />
-                    </label>
-                    <label className="bg-[#111317] rounded px-2 py-1 flex justify-between">
-                      <span>H%</span>
-                      <input
-                        type="number"
-                        min={4}
-                        max={80}
-                        value={Math.round(wm.height)}
-                        onChange={(e) =>
-                          onChangeWatermarkRemovals(
-                            project.watermark_removals.map((item) =>
-                              item.id === wm.id
-                                ? { ...item, height: Math.max(4, Math.min(80, Number(e.target.value) || 12)) }
-                                : item
+                          }
+                          className="w-7 bg-transparent text-right text-white outline-none"
+                        />
+                      </label>
+                      <label className="bg-[#111317] border border-white/[0.05] rounded px-1.5 py-0.5 flex items-center justify-between">
+                        <span className="text-zinc-500">Y</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={96}
+                          value={Math.round(wm.y)}
+                          onChange={(e) =>
+                            onChangeWatermarkRemovals(
+                              project.watermark_removals.map((item) =>
+                                item.id === wm.id
+                                  ? {
+                                      ...item,
+                                      y: Math.max(0, Math.min(100 - item.height, Number(e.target.value) || 0)),
+                                    }
+                                  : item
+                              )
                             )
-                          )
-                        }
-                        className="w-10 bg-transparent text-right text-white outline-none"
-                      />
-                    </label>
+                          }
+                          className="w-7 bg-transparent text-right text-white outline-none"
+                        />
+                      </label>
+                      <label className="bg-[#111317] border border-white/[0.05] rounded px-1.5 py-0.5 flex items-center justify-between">
+                        <span className="text-zinc-500">W</span>
+                        <input
+                          type="number"
+                          min={4}
+                          max={80}
+                          value={Math.round(wm.width)}
+                          onChange={(e) =>
+                            onChangeWatermarkRemovals(
+                              project.watermark_removals.map((item) =>
+                                item.id === wm.id
+                                  ? { ...item, width: Math.max(4, Math.min(80, Number(e.target.value) || 18)) }
+                                  : item
+                              )
+                            )
+                          }
+                          className="w-7 bg-transparent text-right text-white outline-none"
+                        />
+                      </label>
+                      <label className="bg-[#111317] border border-white/[0.05] rounded px-1.5 py-0.5 flex items-center justify-between">
+                        <span className="text-zinc-500">H</span>
+                        <input
+                          type="number"
+                          min={4}
+                          max={80}
+                          value={Math.round(wm.height)}
+                          onChange={(e) =>
+                            onChangeWatermarkRemovals(
+                              project.watermark_removals.map((item) =>
+                                item.id === wm.id
+                                  ? { ...item, height: Math.max(4, Math.min(80, Number(e.target.value) || 11)) }
+                                  : item
+                              )
+                            )
+                          }
+                          className="w-7 bg-transparent text-right text-white outline-none"
+                        />
+                      </label>
+                    </div>
                   </div>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
 
-            <div className="border-t border-white/[0.07] pt-3 space-y-2.5">
+            {/* Compact Brand Watermark Toggle */}
+            <div className="border-t border-white/[0.07] pt-2.5 space-y-2">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-semibold text-zinc-200">
                   Own Brand Watermark
@@ -1200,30 +2052,52 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               </div>
 
               {project.brand_watermark.enabled && (
-                <div className="space-y-2">
-                  <input
-                    value={project.brand_watermark.text}
-                    onChange={(e) =>
-                      onChangeBrandWatermark({
-                        ...project.brand_watermark,
-                        text: e.target.value,
-                      })
-                    }
-                    className="w-full bg-[#1c1f26] border border-white/[0.07] rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
-                    placeholder="Brand watermark text..."
-                  />
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onChangeBrandWatermark({
-                        ...project.brand_watermark,
-                        enabled: false,
-                      })
-                    }
-                    className="w-full py-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900/60 border border-rose-700/50 text-[11px] font-medium text-rose-200"
-                  >
-                    Remove Brand Watermark
-                  </button>
+                <div className="space-y-1.5">
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      value={project.brand_watermark.text}
+                      onChange={(e) =>
+                        onChangeBrandWatermark({
+                          ...project.brand_watermark,
+                          text: e.target.value,
+                        })
+                      }
+                      className="flex-1 min-w-0 bg-[#1c1f26] border border-white/[0.07] rounded-md px-2 py-1 text-[11px] text-white outline-none"
+                      placeholder="Brand watermark text..."
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onChangeBrandWatermark({
+                          ...project.brand_watermark,
+                          enabled: false,
+                        })
+                      }
+                      className="px-2 py-1 rounded-md bg-rose-950/60 hover:bg-rose-900/60 border border-rose-700/50 text-[10px] font-medium text-rose-200 shrink-0"
+                    >
+                      Off
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-2 text-[10px] text-zinc-400">
+                    <span>Opacity</span>
+                    <input
+                      type="range"
+                      min={0.1}
+                      max={1}
+                      step={0.05}
+                      value={project.brand_watermark.opacity}
+                      onChange={(e) =>
+                        onChangeBrandWatermark({
+                          ...project.brand_watermark,
+                          opacity: Number(e.target.value),
+                        })
+                      }
+                      className="flex-1 accent-[#0075ff] h-1 cursor-pointer"
+                    />
+                    <span className="font-mono w-7 text-right">
+                      {Math.round(project.brand_watermark.opacity * 100)}%
+                    </span>
+                  </div>
                 </div>
               )}
             </div>
@@ -1254,16 +2128,25 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     <button
                       key={pos}
                       type="button"
-                      onClick={() =>
-                        onChangeStyle({
-                          ...style,
-                          position: pos,
-                          pos_x: 50,
-                          pos_y: pos === "top" ? 14 : pos === "center" ? 50 : 86,
-                        })
-                      }
+                      onClick={() => {
+                        const presetY = pos === "top" ? 14 : pos === "center" ? 50 : 86;
+                        if (activeCaption) {
+                          handleUpdateCaption(activeCaption.id, {
+                            position: pos,
+                            pos_x: 50,
+                            pos_y: presetY,
+                          });
+                        } else {
+                          onChangeStyle({
+                            ...style,
+                            position: pos,
+                            pos_x: 50,
+                            pos_y: presetY,
+                          });
+                        }
+                      }}
                       className={`px-2.5 py-1 rounded-md flex items-center gap-1 text-[11px] transition ${
-                        style.position === pos
+                        (activeCaption?.position ?? style.position) === pos
                           ? "bg-[#232732] text-[#3b93ff] font-medium"
                           : "text-zinc-400 hover:text-zinc-200"
                       }`}
@@ -1282,14 +2165,23 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     type="number"
                     min={5}
                     max={95}
-                    value={Math.round(style.pos_x)}
-                    onChange={(e) =>
-                      onChangeStyle({
-                        ...style,
-                        position: "custom",
-                        pos_x: Math.max(5, Math.min(95, Number(e.target.value) || 50)),
-                      })
-                    }
+                    value={Math.round(activeCaption?.pos_x ?? style.pos_x)}
+                    onChange={(e) => {
+                      const nx = Math.max(5, Math.min(95, Number(e.target.value) || 50));
+                      if (activeCaption) {
+                        handleUpdateCaption(activeCaption.id, {
+                          position: "custom",
+                          pos_x: nx,
+                          pos_y: activeCaption.pos_y ?? style.pos_y,
+                        });
+                      } else {
+                        onChangeStyle({
+                          ...style,
+                          position: "custom",
+                          pos_x: nx,
+                        });
+                      }
+                    }}
                     className="w-10 bg-transparent text-right text-zinc-100 outline-none"
                   />
                 </label>
@@ -1299,20 +2191,29 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     type="number"
                     min={5}
                     max={95}
-                    value={Math.round(style.pos_y)}
-                    onChange={(e) =>
-                      onChangeStyle({
-                        ...style,
-                        position: "custom",
-                        pos_y: Math.max(5, Math.min(95, Number(e.target.value) || 86)),
-                      })
-                    }
+                    value={Math.round(activeCaption?.pos_y ?? style.pos_y)}
+                    onChange={(e) => {
+                      const ny = Math.max(5, Math.min(95, Number(e.target.value) || 86));
+                      if (activeCaption) {
+                        handleUpdateCaption(activeCaption.id, {
+                          position: "custom",
+                          pos_x: activeCaption.pos_x ?? style.pos_x,
+                          pos_y: ny,
+                        });
+                      } else {
+                        onChangeStyle({
+                          ...style,
+                          position: "custom",
+                          pos_y: ny,
+                        });
+                      }
+                    }}
                     className="w-10 bg-transparent text-right text-zinc-100 outline-none"
                   />
                 </label>
-                <div className="bg-[#1c1f26] border border-white/[0.06] rounded-lg px-2 py-1 flex items-center justify-center gap-1 text-sky-300">
-                  <Move className="w-3 h-3" />
-                  <span>Drag</span>
+                <div className="bg-[#1c1f26] border border-white/[0.06] rounded-lg px-2 py-1 flex items-center justify-center gap-1 text-sky-300 truncate">
+                  <Move className="w-3 h-3 shrink-0" />
+                  <span className="truncate">{activeCaption ? "This Cap" : "Drag"}</span>
                 </div>
               </div>
             </div>
@@ -1639,54 +2540,54 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
         {/* ==================== TRANSITIONS + DURATION (#6) ==================== */}
         {activeTab === "transitions" && (
-          <div className="p-4 space-y-4">
-            <div className="grid grid-cols-2 gap-1.5 bg-[#111317] p-1 rounded-lg border border-white/[0.06]">
-              <button
-                type="button"
-                onClick={() => setTxTarget("intro")}
-                className={`py-1.5 rounded-md text-xs font-medium transition ${
-                  txTarget === "intro"
-                    ? "bg-[#232732] text-white"
-                    : "text-zinc-400 hover:text-zinc-200"
-                }`}
-              >
-                Intro ({project.transition.intro_transition})
-              </button>
-              <button
-                type="button"
-                onClick={() => setTxTarget("outro")}
-                className={`py-1.5 rounded-md text-xs font-medium transition ${
-                  txTarget === "outro"
-                    ? "bg-[#232732] text-white"
-                    : "text-zinc-400 hover:text-zinc-200"
-                }`}
-              >
-                Outro ({project.transition.outro_transition})
-              </button>
-            </div>
-
-            <label className="block text-[11px] text-zinc-300 bg-[#1c1f26] border border-white/[0.06] rounded-xl p-3">
-              <div className="flex justify-between mb-1.5">
-                <span className="font-medium">Transition Duration</span>
-                <span className="font-mono text-sky-300">
-                  {project.transition.duration.toFixed(1)}s
-                </span>
+          <div className="p-4 space-y-4" data-testid="left-transitions-panel">
+            {selectedCutIndex !== null && project.clips[selectedCutIndex] ? (
+              <div className="rounded-xl bg-[#6c5ce7]/20 border border-[#6c5ce7]/50 p-2.5 flex items-center justify-between gap-2 text-xs">
+                <div className="min-w-0">
+                  <div className="text-[10px] text-[#c4b5fd] uppercase font-semibold">
+                    Cut Transition Target
+                  </div>
+                  <div className="text-white font-semibold truncate">
+                    {project.clips[selectedCutIndex - 1]?.label || "Prev"} →{" "}
+                    {project.clips[selectedCutIndex].label}
+                  </div>
+                </div>
+                {onClearCutIndex && (
+                  <button
+                    type="button"
+                    onClick={onClearCutIndex}
+                    className="px-2 py-1 rounded bg-[#1b1b2e] hover:bg-[#262644] text-[10px] text-zinc-300 shrink-0"
+                  >
+                    Intro/Outro
+                  </button>
+                )}
               </div>
-              <input
-                type="range"
-                min={0.2}
-                max={3.0}
-                step={0.1}
-                value={project.transition.duration}
-                onChange={(e) =>
-                  onChangeTransition({
-                    ...project.transition,
-                    duration: parseFloat(e.target.value),
-                  })
-                }
-                className="w-full accent-[#0075ff]"
-              />
-            </label>
+            ) : (
+              <div className="grid grid-cols-2 gap-1.5 bg-[#111317] p-1 rounded-lg border border-white/[0.06]">
+                <button
+                  type="button"
+                  onClick={() => setTxTarget("intro")}
+                  className={`py-1.5 rounded-md text-xs font-medium transition ${
+                    txTarget === "intro"
+                      ? "bg-[#232732] text-white"
+                      : "text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  Intro ({project.transition.intro_transition})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTxTarget("outro")}
+                  className={`py-1.5 rounded-md text-xs font-medium transition ${
+                    txTarget === "outro"
+                      ? "bg-[#232732] text-white"
+                      : "text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  Outro ({project.transition.outro_transition})
+                </button>
+              </div>
+            )}
 
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
@@ -1694,14 +2595,22 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               </span>
               <button
                 type="button"
-                onClick={() =>
-                  onChangeTransition({
-                    ...project.transition,
-                    ...(txTarget === "intro"
-                      ? { intro_transition: "none" }
-                      : { outro_transition: "none" }),
-                  })
-                }
+                onClick={() => {
+                  if (selectedCutIndex !== null && project.clips[selectedCutIndex] && onChangeClips) {
+                    onChangeClips(
+                      project.clips.map((c, i) =>
+                        i === selectedCutIndex ? { ...c, transition: "none" } : c
+                      )
+                    );
+                  } else {
+                    onChangeTransition({
+                      ...project.transition,
+                      ...(txTarget === "intro"
+                        ? { intro_transition: "none" }
+                        : { outro_transition: "none" }),
+                    });
+                  }
+                }}
                 className="text-[11px] text-zinc-400 hover:text-white"
               >
                 Clear
@@ -1710,23 +2619,45 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
             <div className="grid grid-cols-2 gap-2">
               {VIDEO_TRANSITIONS.map((tx) => {
-                const isSelected = currentTx === tx.xfade;
+                const activeCutTx =
+                  selectedCutIndex !== null && project.clips[selectedCutIndex]
+                    ? project.clips[selectedCutIndex].transition || "none"
+                    : currentTx;
+                const isSelected = activeCutTx === tx.xfade;
                 return (
                   <button
                     key={tx.id}
                     type="button"
+                    data-testid={`left-tx-${tx.xfade}`}
                     onClick={() => {
-                      onChangeTransition({
-                        ...project.transition,
-                        ...(txTarget === "intro"
-                          ? { intro_transition: tx.xfade }
-                          : { outro_transition: tx.xfade }),
-                      });
+                      if (selectedCutIndex !== null && project.clips[selectedCutIndex] && onChangeClips) {
+                        onChangeClips(
+                          project.clips.map((c, i) =>
+                            i === selectedCutIndex
+                              ? {
+                                  ...c,
+                                  transition: tx.xfade,
+                                  transition_duration:
+                                    c.transition_duration ??
+                                    project.transition.duration ??
+                                    0.6,
+                                }
+                              : c
+                          )
+                        );
+                      } else {
+                        onChangeTransition({
+                          ...project.transition,
+                          ...(txTarget === "intro"
+                            ? { intro_transition: tx.xfade }
+                            : { outro_transition: tx.xfade }),
+                        });
+                      }
                       onPreviewTransition(tx.xfade);
                     }}
                     className={`p-2.5 rounded-xl border text-left transition ${
                       isSelected
-                        ? "bg-[#0075ff]/20 border-[#0075ff] text-white"
+                        ? "bg-[#6c5ce7]/25 border-[#6c5ce7] text-white"
                         : "bg-[#1c1f26] border-white/[0.06] text-zinc-300 hover:border-white/20"
                     }`}
                   >
@@ -2285,6 +3216,113 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </div>
         )}
 
+        {/* ==================== ADD TEXT & HEADINGS (H1 - H6) ==================== */}
+        {activeTab === "text" && (
+          <div data-testid="left-text-panel" className="p-3.5 space-y-3.5">
+            <div className="space-y-1">
+              <div className="text-xs font-semibold text-white">
+                What text do you want to add?
+              </div>
+              <div className="text-[11px] text-zinc-400">
+                Choose Heading 1–6 or a styled text graphic to place on your video.
+              </div>
+            </div>
+
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                data-testid="text-search-input"
+                value={textSearch}
+                onChange={(e) => setTextSearch(e.target.value)}
+                placeholder="Search headings & text styles..."
+                className="w-full bg-[#1a1a2e] border border-[#2c2c48] focus:border-[#6c5ce7] rounded-lg pl-8 pr-3 py-1.5 text-xs text-white placeholder:text-zinc-500 outline-none transition"
+              />
+            </div>
+
+            <button
+              type="button"
+              data-testid="add-text-box-btn"
+              onClick={() => handleAddHeadingPreset(TEXT_HEADING_PRESETS[0])}
+              className="w-full py-2 rounded-lg bg-[#6c5ce7] hover:bg-[#5f4de0] text-xs font-semibold text-white flex items-center justify-center gap-1.5 shadow transition"
+            >
+              <Type className="w-3.5 h-3.5" />
+              Add Text Block
+            </button>
+
+            <div className="space-y-1.5">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                Headings (H1 – H6)
+              </div>
+              <div className="space-y-1.5">
+                {TEXT_HEADING_PRESETS.filter((h) => {
+                  const q = textSearch.trim().toLowerCase();
+                  return !q || h.label.toLowerCase().includes(q) || h.tag.toLowerCase().includes(q);
+                }).map((heading) => (
+                  <button
+                    key={heading.id}
+                    type="button"
+                    data-testid={`text-heading-${heading.tag.toLowerCase()}`}
+                    onClick={() => handleAddHeadingPreset(heading)}
+                    className="w-full rounded-xl bg-[#1a1a2e] hover:bg-[#22223c] border border-[#2a2a44] hover:border-[#6c5ce7] px-3 py-2 flex items-center justify-between gap-2 text-left transition group"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className="px-1.5 py-0.5 rounded bg-[#6c5ce7]/20 text-[#a29bfe] font-mono text-[10px] font-bold shrink-0">
+                        {heading.tag}
+                      </span>
+                      <span
+                        style={{
+                          fontFamily: `"${heading.font_family}", sans-serif`,
+                          fontSize: `${heading.previewPx}px`,
+                          fontWeight: heading.bold ? 700 : 500,
+                          color: heading.text_color,
+                        }}
+                        className="truncate leading-tight"
+                      >
+                        {heading.label}
+                      </span>
+                    </div>
+                    <span className="text-[10px] font-mono text-zinc-500 group-hover:text-zinc-300 shrink-0">
+                      {heading.font_size}px +
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2 pt-1 border-t border-[#25253d]">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                Styled Text Presets
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {ELEMENT_LIBRARY_PRESETS.filter(
+                  (p) => p.id === "modern_text" || p.id === "lower_third"
+                ).map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    data-testid={`text-styled-${preset.id}`}
+                    onClick={() => handleAddElementPreset(preset)}
+                    className="rounded-xl bg-[#1a1a2e] hover:bg-[#22223c] border border-[#2a2a44] hover:border-[#6c5ce7] p-2.5 flex flex-col items-center justify-center gap-1.5 transition"
+                  >
+                    {renderElementPresetThumb(preset.id)}
+                    <span className="text-[10px] text-zinc-300">{preset.name}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              data-testid="switch-to-captions-btn"
+              onClick={() => onSwitchTab("subtitles")}
+              className="w-full py-2 rounded-lg bg-[#1b1b2e] hover:bg-[#24243e] border border-[#2c2c48] text-[11px] text-zinc-300 hover:text-white flex items-center justify-center gap-1.5 transition"
+            >
+              <Languages className="w-3.5 h-3.5 text-[#a29bfe]" />
+              Need speech subtitles? Open Captions
+            </button>
+          </div>
+        )}
+
         {/* ==================== SUBTITLES ==================== */}
         {activeTab === "subtitles" && (
           <div className="flex flex-col h-full">
@@ -2433,6 +3471,14 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                             {formatTimecode(cap.start)} →{" "}
                             {formatTimecode(cap.end)}
                           </button>
+                          {cap.position === "custom" && cap.pos_x != null && cap.pos_y != null && (
+                            <span
+                              title="Independent position (click canvas or right-click to adjust)"
+                              className="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-400/30 text-[9px] font-mono text-sky-300"
+                            >
+                              {Math.round(cap.pos_x)}%,{Math.round(cap.pos_y)}%
+                            </span>
+                          )}
                         </div>
                         <button
                           type="button"
@@ -2514,52 +3560,186 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </div>
         )}
 
-        {/* ==================== UPLOADS ==================== */}
+        {/* ==================== LOCAL MEDIA LIBRARY (No Timeline Slides) ==================== */}
         {activeTab === "uploads" && (
-          <div className="p-4 space-y-4">
+          <div data-testid="left-media-panel" className="p-3 space-y-3">
             <input
               ref={uploadInputRef}
               type="file"
-              accept="video/*"
+              accept="video/*,image/*,audio/*"
               className="hidden"
               onChange={(e) => {
                 const file = e.target.files?.[0];
                 if (file) {
-                  onUploadFile(file);
+                  if (onImportMediaFile) onImportMediaFile(file);
+                  else onUploadFile(file);
                   e.target.value = "";
                 }
               }}
             />
-            <button
-              type="button"
-              onClick={() => uploadInputRef.current?.click()}
-              className="w-full py-6 rounded-xl border border-dashed border-white/15 hover:border-[#0075ff]/70 bg-[#1c1f26]/70 hover:bg-[#1c1f26] flex flex-col items-center justify-center gap-2 transition"
-            >
-              <Upload className="w-5 h-5 text-[#3b93ff]" />
-              <span className="text-xs font-semibold text-zinc-200">
-                Upload Local Video
-              </span>
-              <span className="text-[11px] text-zinc-500">
-                MP4, MOV, MKV, WebM (100% local)
-              </span>
-            </button>
 
-            <button
-              type="button"
-              onClick={onCreateDemo}
-              className="w-full py-2 rounded-lg bg-[#1c1f26] hover:bg-[#252932] border border-white/[0.07] text-xs font-medium text-zinc-200 flex items-center justify-center gap-1.5 transition"
+            {/* Upload Your Media Dropzone matching Image */}
+            <div
+              data-testid="media-upload-dropzone"
+              onDragOver={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                const file = e.dataTransfer.files?.[0];
+                if (file) {
+                  if (onImportMediaFile) onImportMediaFile(file);
+                  else onUploadFile(file);
+                }
+              }}
+              className="rounded-xl border border-dashed border-[#43406e] hover:border-[#6c5ce7] bg-[#19192b] p-3.5 text-center space-y-2 transition"
             >
-              <Sparkles className="w-3.5 h-3.5 text-[#3b93ff]" />
-              Load Bilingual Demo Project
-            </button>
+              <div className="w-8 h-8 rounded-full bg-[#24243e] text-[#a29bfe] flex items-center justify-center mx-auto">
+                <Upload className="w-4 h-4" />
+              </div>
+              <div>
+                <div className="text-xs font-semibold text-white">
+                  Upload Your Media
+                </div>
+                <div className="text-[10px] text-zinc-400">
+                  Drag and drop files here or click to browse
+                </div>
+              </div>
+              <div className="flex items-center justify-center gap-1 flex-wrap text-[9px] font-mono text-zinc-300">
+                {["MP4", "MOV", "JPG", "PNG", "MP3"].map((fmt) => (
+                  <span
+                    key={fmt}
+                    className="px-1.5 py-0.5 rounded bg-[#23233a] border border-[#343456]"
+                  >
+                    {fmt}
+                  </span>
+                ))}
+                <button
+                  type="button"
+                  data-testid="media-browse-btn"
+                  onClick={() => uploadInputRef.current?.click()}
+                  className="px-2.5 py-0.5 rounded bg-[#6c5ce7] hover:bg-[#5f4de0] text-white font-sans text-[10px] font-semibold transition"
+                >
+                  Browse Files
+                </button>
+              </div>
+            </div>
 
-            <div className="space-y-1.5">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
-                Saved Projects ({projects.length})
+            <div className="bg-[#11111d] border border-[#282842] rounded-lg px-2.5 py-1.5 flex items-center gap-1.5">
+              <Search className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+              <input
+                data-testid="media-search-input"
+                value={mediaSearch}
+                onChange={(e) => setMediaSearch(e.target.value)}
+                placeholder="Search media..."
+                className="w-full bg-transparent text-xs text-zinc-200 placeholder:text-zinc-500 outline-none"
+              />
+            </div>
+
+            {/* 2-Column Media Asset Grid (Videos, Images, Audio only — no blank timeline slides) */}
+            <div data-testid="media-library-grid" className="grid grid-cols-2 gap-2">
+              {mediaLibrary
+                .filter((m) =>
+                  !mediaSearch.trim()
+                    ? true
+                    : m.name.toLowerCase().includes(mediaSearch.toLowerCase())
+                )
+                .map((item) => {
+                  const isUsedOnTimeline =
+                    item.kind === "video"
+                      ? project.clips.some(
+                          (c) =>
+                            c.label === item.name ||
+                            (item.filename && c.filename === item.filename) ||
+                            (item.url && c.localUrl === item.url)
+                        )
+                      : item.kind === "audio"
+                      ? project.music_tracks.some((t) => t.title === item.name)
+                      : project.overlays.some((o) => o.label === item.name);
+
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      data-testid={`media-card-${item.id}`}
+                      onClick={() => onAddLibraryMediaToTimeline?.(item)}
+                      className="group text-left space-y-1"
+                    >
+                      <div
+                        style={{ backgroundColor: item.bg_color || "#1c1f35" }}
+                        className={`relative h-16 rounded-lg overflow-hidden border bg-gradient-to-br ${
+                          item.gradient || "from-[#2a2750] via-[#1c233a] to-[#111322]"
+                        } flex items-center justify-center transition ${
+                          isUsedOnTimeline
+                            ? "border-[#6c5ce7] ring-1 ring-[#6c5ce7]/50"
+                            : "border-[#2c2c48] group-hover:border-[#6c5ce7]"
+                        }`}
+                      >
+                        {item.kind === "image" && item.url ? (
+                          <img
+                            src={item.url}
+                            alt={item.name}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : item.kind === "audio" ? (
+                          <Music className="w-5 h-5 text-[#a29bfe]" />
+                        ) : item.kind === "image" ? (
+                          <ImageIcon className="w-5 h-5 text-pink-300" />
+                        ) : (
+                          <Film className="w-5 h-5 text-white/80" />
+                        )}
+
+                        {item.kind === "video" && (
+                          <span className="absolute bottom-1 left-1 text-white/80">
+                            <Film className="w-3 h-3" />
+                          </span>
+                        )}
+                        {isUsedOnTimeline && (
+                          <span className="absolute top-1 right-1 w-4 h-4 rounded bg-[#6c5ce7] text-white text-[9px] flex items-center justify-center font-bold shadow">
+                            ✓
+                          </span>
+                        )}
+                        <span className="absolute bottom-1 right-1 px-1 rounded bg-black/75 text-[9px] font-mono text-zinc-200">
+                          {formatTimecode(item.duration, false)}
+                        </span>
+                      </div>
+                      <div className="text-[10px] text-zinc-300 group-hover:text-white truncate">
+                        {item.name}
+                      </div>
+                    </button>
+                  );
+                })}
+
+              <button
+                type="button"
+                data-testid="media-add-more-card"
+                onClick={() => uploadInputRef.current?.click()}
+                className="group text-left space-y-1"
+              >
+                <div className="relative h-16 rounded-lg overflow-hidden border border-dashed border-[#343456] hover:border-[#6c5ce7] bg-[#19192b] flex flex-col items-center justify-center gap-0.5 transition">
+                  <Plus className="w-4 h-4 text-[#a29bfe]" />
+                  <span className="text-[9px] text-zinc-400">Add More</span>
+                </div>
+                <div className="text-[10px] text-zinc-400 truncate">Import File</div>
+              </button>
+            </div>
+
+            <div className="border-t border-[#25253d] pt-2.5 space-y-1.5">
+              <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                <span>Saved Projects ({projects.length})</span>
+                <button
+                  type="button"
+                  onClick={onCreateDemo}
+                  className="text-[#a29bfe] hover:text-white normal-case font-medium"
+                >
+                  Load Demo
+                </button>
               </div>
               {projects.length === 0 ? (
-                <div className="text-xs text-zinc-500 py-2">
-                  Current session is using local demo state.
+                <div className="text-[11px] text-zinc-500 py-1">
+                  Browser Studio session active.
                 </div>
               ) : (
                 projects.map((p) => (
@@ -2569,8 +3749,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     onClick={() => onSelectProject(p.id)}
                     className={`w-full text-left px-3 py-2 rounded-lg border text-xs flex items-center justify-between transition ${
                       p.id === project.id
-                        ? "bg-[#0075ff]/15 border-[#0075ff]/50 text-white"
-                        : "bg-[#1c1f26] border-white/[0.06] text-zinc-300 hover:bg-[#232732]"
+                        ? "bg-[#6c5ce7]/20 border-[#6c5ce7]/60 text-white"
+                        : "bg-[#1b1b2e] border-[#2c2c48] text-zinc-300 hover:bg-[#23233b]"
                     }`}
                   >
                     <span className="truncate pr-2 font-medium">{p.name}</span>
@@ -2730,6 +3910,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               />
             </label>
           </div>
+        )}
+          </>
         )}
       </div>
     </aside>

@@ -6,6 +6,7 @@ import {
   deleteVoiceover,
   exportProjectMp4,
   fetchCapabilities,
+  fetchMyAuthStatus,
   fetchProject,
   fetchProjects,
   generateVoiceover,
@@ -17,6 +18,8 @@ import {
   uploadProjectAsset,
   uploadProjectVideo,
 } from "./api/client";
+import { AdminPanelModal } from "./components/AdminPanelModal";
+import { AuthModal } from "./components/AuthModal";
 import {
   BottomTimeline,
   type SelectedTimelineItem,
@@ -24,9 +27,11 @@ import {
 import { InspectorPanel } from "./components/InspectorPanel";
 import { LeftRail, type StudioTab } from "./components/LeftRail";
 import { NewProjectModal } from "./components/NewProjectModal";
+import { RightInspector, type RightInspectorTab } from "./components/RightInspector";
 import { TopBar } from "./components/TopBar";
 import { VideoPreview } from "./components/VideoPreview";
-import { VOICE_CATALOG, type StudioTemplate } from "./data/catalog";
+import { VOICE_CATALOG, type StudioTemplate, type VideoEffectPreset } from "./data/catalog";
+import { supabase } from "./lib/supabase";
 import type {
   BrandWatermarkConfig,
   CanvasTransform,
@@ -35,6 +40,7 @@ import type {
   CaptionSegment,
   DrawStrokeItem,
   ExportResult,
+  MediaLibraryItem,
   MusicTrackItem,
   OverlayItem,
   Project,
@@ -42,7 +48,9 @@ import type {
   ShapeElementItem,
   SubtitleStyle,
   TransitionConfig,
+  UserProfile,
   VideoClipItem,
+  VideoEffectConfig,
   VoiceoverTrackItem,
   WatermarkRemovalRegion,
   WhisperModelSize,
@@ -65,10 +73,13 @@ type ClipboardItem =
 
 const SHORTCUTS_LIST = [
   { keys: "Space", desc: "Play / Pause preview" },
+  { keys: "Shift + Click", desc: "Multi-select canvas elements & overlays" },
+  { keys: "Ctrl + G / Shift+G", desc: "Group / Ungroup selected canvas elements" },
+  { keys: "Ctrl + A", desc: "Select all visible canvas elements" },
   { keys: "Ctrl + C", desc: "Copy selected caption, voice, music, element, or overlay" },
   { keys: "Ctrl + V", desc: "Paste copied item at playhead (auto-stacks lanes)" },
-  { keys: "Ctrl + D", desc: "Duplicate selected item" },
-  { keys: "Del / Backspace", desc: "Delete selected timeline item" },
+  { keys: "Ctrl + D", desc: "Duplicate selected item(s)" },
+  { keys: "Del / Backspace", desc: "Delete selected item(s)" },
   { keys: "Ctrl + Z", desc: "Undo last edit" },
   { keys: "Ctrl + Y / Shift+Z", desc: "Redo edit" },
   { keys: "S", desc: "Split caption at playhead" },
@@ -79,6 +90,65 @@ const SHORTCUTS_LIST = [
   { keys: "Esc / ?", desc: "Clear selection / Toggle Shortcuts" },
 ];
 
+const DEFAULT_MEDIA_LIBRARY: MediaLibraryItem[] = [
+  {
+    id: "lib_mountain",
+    kind: "video",
+    name: "Mountain.mp4",
+    duration: 12,
+    bg_color: "#1e3a5f",
+    gradient: "from-sky-700 via-blue-900 to-slate-900",
+  },
+  {
+    id: "lib_beach",
+    kind: "video",
+    name: "Beach.mp4",
+    duration: 8,
+    bg_color: "#0f4c5c",
+    gradient: "from-cyan-600 via-teal-800 to-slate-900",
+  },
+  {
+    id: "lib_city",
+    kind: "video",
+    name: "City.mp4",
+    duration: 15,
+    bg_color: "#23254a",
+    gradient: "from-indigo-600 via-slate-800 to-zinc-900",
+  },
+  {
+    id: "lib_flower",
+    kind: "image",
+    name: "Flower.jpg",
+    duration: 6,
+    bg_color: "#7c2d5c",
+    gradient: "from-pink-600 via-rose-800 to-slate-900",
+  },
+  {
+    id: "lib_forest",
+    kind: "video",
+    name: "Forest.mp4",
+    duration: 10,
+    bg_color: "#14452f",
+    gradient: "from-emerald-700 via-green-900 to-slate-900",
+  },
+  {
+    id: "lib_sunset",
+    kind: "video",
+    name: "Sunset.mp4",
+    duration: 14,
+    bg_color: "#7c2d12",
+    gradient: "from-amber-500 via-orange-800 to-slate-900",
+  },
+  {
+    id: "lib_music_bg",
+    kind: "audio",
+    name: "Background Music.mp3",
+    duration: 30,
+    bg_color: "#1e1b4b",
+    gradient: "from-indigo-800 via-violet-900 to-slate-950",
+  },
+];
+
 export function App() {
   const [project, setProject] = useState<Project>(() =>
     createOfflineDemoProject()
@@ -87,7 +157,10 @@ export function App() {
   const [capabilities, setCapabilities] = useState<Capabilities | null>(null);
   const [backendOnline, setBackendOnline] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<StudioTab>("subtitles");
+  const [activeTab, setActiveTab] = useState<StudioTab>("uploads");
+  const [rightTab, setRightTab] = useState<RightInspectorTab>("video");
+  const [selectedCutIndex, setSelectedCutIndex] = useState<number | null>(null);
+  const [selectedEffectPreset, setSelectedEffectPreset] = useState<VideoEffectPreset | null>(null);
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [toolMode, setToolMode] = useState<"select" | "hand">("select");
 
@@ -101,9 +174,13 @@ export function App() {
   const [selectedItem, setSelectedItem] = useState<SelectedTimelineItem | null>(
     null
   );
+  const [selectedItems, setSelectedItems] = useState<SelectedTimelineItem[]>([]);
   const [clipboard, setClipboard] = useState<ClipboardItem>(null);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [showNewProjectModal, setShowNewProjectModal] = useState(false);
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [showAdminModal, setShowAdminModal] = useState(false);
+  const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
 
   const [animReplayKey, setAnimReplayKey] = useState(0);
   const [previewTx, setPreviewTx] = useState<{
@@ -119,6 +196,9 @@ export function App() {
   const [isBusy, setIsBusy] = useState<string | null>(null);
   const [exportProgress, setExportProgress] = useState<number | null>(null);
   const [hasMainClip, setHasMainClip] = useState(true);
+  const [mediaLibrary, setMediaLibrary] = useState<MediaLibraryItem[]>(
+    DEFAULT_MEDIA_LIBRARY
+  );
   const [lastExport, setLastExport] = useState<ExportResult | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
@@ -229,6 +309,33 @@ export function App() {
       cancelled = true;
     };
   }, []);
+
+  const refreshAuthStatus = useCallback(async () => {
+    try {
+      const status = await fetchMyAuthStatus();
+      setUserProfile(status.profile);
+    } catch {
+      setUserProfile(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshAuthStatus();
+    if (!supabase) return;
+    const { data: sub } = supabase.auth.onAuthStateChange(() => {
+      void refreshAuthStatus().then(async () => {
+        try {
+          const list = await fetchProjects();
+          setProjects(list);
+        } catch {
+          // ignore if offline
+        }
+      });
+    });
+    return () => {
+      sub.subscription.unsubscribe();
+    };
+  }, [refreshAuthStatus]);
 
   const scheduleSave = useCallback(
     (projectId: string, patch: Parameters<typeof patchProject>[1]) => {
@@ -377,6 +484,58 @@ export function App() {
   const handleChangeTransition = (transition: TransitionConfig) =>
     pushEdit((p) => ({ ...p, transition }), (n) => ({ transition: n.transition }));
 
+  const handleChangeClips = (clips: VideoClipItem[]) =>
+    pushEdit((p) => ({ ...p, clips }), (n) => ({ clips: n.clips }));
+
+  const handleResizeClip = useCallback(
+    (clipId: string, newDuration: number) => {
+      const clampedDur = Math.max(0.5, Number(newDuration.toFixed(2)));
+      pushEdit(
+        (prev) => {
+          const prevTotal = prev.metadata.duration;
+          let cursor = 0;
+          const nextClips = prev.clips.map((c) => {
+            const dur = c.id === clipId ? clampedDur : Math.max(0.5, c.duration);
+            const item = {
+              ...c,
+              start: Number(cursor.toFixed(2)),
+              duration: Number(dur.toFixed(2)),
+            };
+            cursor += dur;
+            return item;
+          });
+          const totalDur = Number(Math.max(0.5, cursor).toFixed(2));
+          const trimWasFull = Math.abs(prev.trim_end - prevTotal) < 0.08;
+          const nextTrimEnd = trimWasFull
+            ? totalDur
+            : Number(
+                Math.min(
+                  totalDur,
+                  Math.max(prev.trim_start + 0.5, prev.trim_end)
+                ).toFixed(2)
+              );
+          const nextTrimStart = Number(
+            Math.min(prev.trim_start, Math.max(0, nextTrimEnd - 0.5)).toFixed(2)
+          );
+          return {
+            ...prev,
+            clips: nextClips,
+            trim_start: nextTrimStart,
+            trim_end: nextTrimEnd,
+            metadata: { ...prev.metadata, duration: totalDur },
+          };
+        },
+        (next) => ({
+          clips: next.clips,
+          trim_start: next.trim_start,
+          trim_end: next.trim_end,
+          metadata: next.metadata,
+        })
+      );
+    },
+    [pushEdit]
+  );
+
   const handleChangeCanvasTransform = (canvas_transform: CanvasTransform) =>
     pushEdit(
       (p) => ({ ...p, canvas_transform }),
@@ -399,15 +558,27 @@ export function App() {
       (n) => ({ normalize_audio: n.normalize_audio })
     );
 
-  const handleSplitCaptionAtPlayhead = useCallback(() => {
+  const handleChangeVideoEffect = (video_effect: VideoEffectConfig | null) => {
+    pushEdit(
+      (p) => ({ ...p, video_effect }),
+      (n) => ({ video_effect: n.video_effect })
+    );
+    showToast(
+      "success",
+      video_effect ? `Applied ${video_effect.name} effect!` : "Cleared video effect."
+    );
+  };
+
+  const handleSplitCaptionAtPlayhead = useCallback((atTime?: number) => {
+    const splitCursor = typeof atTime === "number" ? atTime : currentTime;
     const target = project.captions.find(
-      (c) => currentTime > c.start + 0.15 && currentTime < c.end - 0.15
+      (c) => splitCursor > c.start + 0.15 && splitCursor < c.end - 0.15
     );
     if (!target) {
       showToast("error", "Move playhead inside a caption block to split it.");
       return;
     }
-    const splitAt = Number(currentTime.toFixed(2));
+    const splitAt = Number(splitCursor.toFixed(2));
     const words = target.text.trim().split(/\s+/);
     const mid = Math.max(1, Math.ceil(words.length / 2));
     const firstText = words.slice(0, mid).join(" ");
@@ -415,11 +586,12 @@ export function App() {
 
     const firstCap: CaptionSegment = { ...target, end: splitAt, text: firstText };
     const secondCap: CaptionSegment = {
+      ...target,
       id: `cap-${Date.now()}`,
       start: splitAt,
       end: target.end,
       text: secondText,
-      language: target.language,
+      group_id: null,
     };
 
     const nextCaps = project.captions
@@ -551,13 +723,259 @@ export function App() {
     pasteClipboardItem(clipboard, currentTime);
   }, [clipboard, currentTime, pasteClipboardItem, showToast]);
 
+  const expandGroupMembers = useCallback(
+    (item: SelectedTimelineItem, proj: Project): SelectedTimelineItem[] => {
+      let gid: string | null | undefined = null;
+      if (item.kind === "element") {
+        gid = proj.elements.find((e) => e.id === item.id)?.group_id;
+      } else if (item.kind === "overlay") {
+        gid = proj.overlays.find((o) => o.id === item.id)?.group_id;
+      } else if (item.kind === "caption") {
+        gid =
+          proj.captions.find((c) => c.id === item.id)?.group_id ??
+          proj.subtitle_style.group_id;
+      }
+      if (!gid) return [item];
+      const members: SelectedTimelineItem[] = [
+        ...proj.elements
+          .filter((e) => e.group_id === gid)
+          .map((e) => ({ kind: "element" as const, id: e.id })),
+        ...proj.overlays
+          .filter((o) => o.group_id === gid)
+          .map((o) => ({ kind: "overlay" as const, id: o.id })),
+        ...proj.captions
+          .filter((c) => c.group_id === gid)
+          .map((c) => ({ kind: "caption" as const, id: c.id })),
+      ];
+      return members.length > 0 ? members : [item];
+    },
+    []
+  );
+
+  const handleSelectItem = useCallback(
+    (item: SelectedTimelineItem | null, additive = false) => {
+      if (!item) {
+        setSelectedItem(null);
+        setSelectedItems([]);
+        return;
+      }
+      if (additive) {
+        setSelectedItems((prev) => {
+          const exists = prev.some(
+            (s) => s.kind === item.kind && s.id === item.id
+          );
+          let next: SelectedTimelineItem[];
+          if (exists) {
+            next = prev.filter(
+              (s) => !(s.kind === item.kind && s.id === item.id)
+            );
+          } else {
+            const members = expandGroupMembers(item, project);
+            next = [...prev];
+            for (const m of members) {
+              if (!next.some((s) => s.kind === m.kind && s.id === m.id)) {
+                next.push(m);
+              }
+            }
+          }
+          setSelectedItem(next.length > 0 ? next[next.length - 1] : null);
+          return next;
+        });
+        return;
+      }
+      const expanded = expandGroupMembers(item, project);
+      setSelectedItem(item);
+      setSelectedItems(expanded);
+      setSelectedCutIndex(null);
+      setRightTab((t) => (t === "export" || t === "transition" ? "video" : t));
+    },
+    [expandGroupMembers, project]
+  );
+
+  const handleSelectAllCanvasItems = useCallback(() => {
+    const visibleEls = project.elements
+      .filter((el) => currentTime >= el.start && currentTime <= el.end)
+      .map((el) => ({ kind: "element" as const, id: el.id }));
+    const visibleOvs = project.overlays
+      .filter((ov) => currentTime >= ov.start && currentTime <= ov.end)
+      .map((ov) => ({ kind: "overlay" as const, id: ov.id }));
+    const visibleCaps = project.captions
+      .filter((c) => currentTime >= c.start && currentTime <= c.end)
+      .map((c) => ({ kind: "caption" as const, id: c.id }));
+    const all: SelectedTimelineItem[] = [
+      ...visibleEls,
+      ...visibleOvs,
+      ...visibleCaps,
+    ];
+    if (all.length === 0) {
+      showToast("error", "No visible canvas elements at the playhead to select.");
+      return;
+    }
+    setSelectedItems(all);
+    setSelectedItem(all[all.length - 1]);
+    showToast("success", `Selected ${all.length} canvas item(s). Press Ctrl+G to group.`);
+  }, [project.elements, project.overlays, project.captions, currentTime, showToast]);
+
+  const handleGroupSelected = useCallback(() => {
+    if (selectedItems.length < 2) {
+      showToast("error", "Shift+Click 2 or more canvas elements first to group them.");
+      return;
+    }
+    const newGroupId = `grp-${Date.now()}`;
+    const elIds = new Set(
+      selectedItems.filter((s) => s.kind === "element").map((s) => s.id)
+    );
+    const ovIds = new Set(
+      selectedItems.filter((s) => s.kind === "overlay").map((s) => s.id)
+    );
+    const capIds = new Set(
+      selectedItems.filter((s) => s.kind === "caption").map((s) => s.id)
+    );
+
+    pushEdit(
+      (prev) => ({
+        ...prev,
+        elements: prev.elements.map((el) =>
+          elIds.has(el.id) ? { ...el, group_id: newGroupId } : el
+        ),
+        overlays: prev.overlays.map((ov) =>
+          ovIds.has(ov.id) ? { ...ov, group_id: newGroupId } : ov
+        ),
+        captions: prev.captions.map((cap) =>
+          capIds.has(cap.id) ? { ...cap, group_id: newGroupId } : cap
+        ),
+      }),
+      (next) => ({
+        elements: next.elements,
+        overlays: next.overlays,
+        captions: next.captions,
+      })
+    );
+    showToast("success", `Grouped ${selectedItems.length} canvas elements together!`);
+  }, [selectedItems, pushEdit, showToast]);
+
+  const handleUngroupSelected = useCallback(() => {
+    const groupIds = new Set<string>();
+    for (const s of selectedItems) {
+      if (s.kind === "element") {
+        const gid = project.elements.find((e) => e.id === s.id)?.group_id;
+        if (gid) groupIds.add(gid);
+      } else if (s.kind === "overlay") {
+        const gid = project.overlays.find((o) => o.id === s.id)?.group_id;
+        if (gid) groupIds.add(gid);
+      } else if (s.kind === "caption") {
+        const gid =
+          project.captions.find((c) => c.id === s.id)?.group_id ??
+          project.subtitle_style.group_id;
+        if (gid) groupIds.add(gid);
+      }
+    }
+    if (groupIds.size === 0) {
+      showToast("error", "Selected items are not in a group.");
+      return;
+    }
+    pushEdit(
+      (prev) => ({
+        ...prev,
+        elements: prev.elements.map((el) =>
+          el.group_id && groupIds.has(el.group_id)
+            ? { ...el, group_id: null }
+            : el
+        ),
+        overlays: prev.overlays.map((ov) =>
+          ov.group_id && groupIds.has(ov.group_id)
+            ? { ...ov, group_id: null }
+            : ov
+        ),
+        captions: prev.captions.map((cap) =>
+          cap.group_id && groupIds.has(cap.group_id)
+            ? { ...cap, group_id: null }
+            : cap
+        ),
+        subtitle_style:
+          prev.subtitle_style.group_id &&
+          groupIds.has(prev.subtitle_style.group_id)
+            ? { ...prev.subtitle_style, group_id: null }
+            : prev.subtitle_style,
+      }),
+      (next) => ({
+        elements: next.elements,
+        overlays: next.overlays,
+        captions: next.captions,
+        subtitle_style: next.subtitle_style,
+      })
+    );
+    showToast("success", "Ungrouped elements.");
+  }, [
+    selectedItems,
+    project.elements,
+    project.overlays,
+    project.captions,
+    project.subtitle_style.group_id,
+    pushEdit,
+    showToast,
+  ]);
+
   const handleDuplicateSelected = useCallback(() => {
+    if (selectedItems.length > 1) {
+      const uid = Date.now();
+      const elIds = new Set(
+        selectedItems.filter((s) => s.kind === "element").map((s) => s.id)
+      );
+      const ovIds = new Set(
+        selectedItems.filter((s) => s.kind === "overlay").map((s) => s.id)
+      );
+      const dupEls = project.elements
+        .filter((e) => elIds.has(e.id))
+        .map((e, idx) => ({
+          ...e,
+          id: `el-${uid}-${idx}`,
+          x: Math.min(94, Number((e.x + 4).toFixed(1))),
+          y: Math.min(94, Number((e.y + 4).toFixed(1))),
+          group_id: null,
+        }));
+      const dupOvs = project.overlays
+        .filter((o) => ovIds.has(o.id))
+        .map((o, idx) => ({
+          ...o,
+          id: `ov-${uid}-${idx}`,
+          x: Math.min(94, Number((o.x + 4).toFixed(1))),
+          y: Math.min(94, Number((o.y + 4).toFixed(1))),
+          group_id: null,
+        }));
+      if (dupEls.length === 0 && dupOvs.length === 0) return;
+      pushEdit(
+        (prev) => ({
+          ...prev,
+          elements: [...prev.elements, ...dupEls],
+          overlays: [...prev.overlays, ...dupOvs],
+        }),
+        (next) => ({ elements: next.elements, overlays: next.overlays })
+      );
+      const nextSel: SelectedTimelineItem[] = [
+        ...dupEls.map((e) => ({ kind: "element" as const, id: e.id })),
+        ...dupOvs.map((o) => ({ kind: "overlay" as const, id: o.id })),
+      ];
+      setSelectedItems(nextSel);
+      setSelectedItem(nextSel[nextSel.length - 1] ?? null);
+      showToast("success", `Duplicated ${nextSel.length} items.`);
+      return;
+    }
     const clip = buildClipboardFromSelected();
     if (!clip) return;
     const baseStart =
       "start" in clip.item ? clip.item.start : currentTime;
     pasteClipboardItem(clip, baseStart + 0.4);
-  }, [buildClipboardFromSelected, currentTime, pasteClipboardItem]);
+  }, [
+    selectedItems,
+    project.elements,
+    project.overlays,
+    pushEdit,
+    buildClipboardFromSelected,
+    currentTime,
+    pasteClipboardItem,
+    showToast,
+  ]);
 
   const SLIDE_COLORS = ["#161d2b", "#1d182b", "#142422", "#261b18", "#1a2232"];
 
@@ -618,6 +1036,19 @@ export function App() {
         }
       }
 
+      setMediaLibrary((prev) => [
+        {
+          id: `lib-${Date.now()}`,
+          kind: "video",
+          name: file.name,
+          duration: probedDur,
+          url: objUrl,
+          filename: serverFilename,
+          bg_color: "#1c2436",
+        },
+        ...prev,
+      ]);
+
       pushEdit(
         (prev) => {
           let cursor = 0;
@@ -654,6 +1085,34 @@ export function App() {
   );
 
   const handleDeleteSelected = useCallback(() => {
+    if (selectedItems.length > 1) {
+      const capIds = new Set(
+        selectedItems.filter((s) => s.kind === "caption").map((s) => s.id)
+      );
+      const elIds = new Set(
+        selectedItems.filter((s) => s.kind === "element").map((s) => s.id)
+      );
+      const ovIds = new Set(
+        selectedItems.filter((s) => s.kind === "overlay").map((s) => s.id)
+      );
+      pushEdit(
+        (prev) => ({
+          ...prev,
+          captions: prev.captions.filter((c) => !capIds.has(c.id)),
+          elements: prev.elements.filter((e) => !elIds.has(e.id)),
+          overlays: prev.overlays.filter((o) => !ovIds.has(o.id)),
+        }),
+        (next) => ({
+          captions: next.captions,
+          elements: next.elements,
+          overlays: next.overlays,
+        })
+      );
+      setSelectedItem(null);
+      setSelectedItems([]);
+      showToast("success", `Deleted ${selectedItems.length} selected items.`);
+      return;
+    }
     if (!selectedItem) return;
     if (selectedItem.kind === "video") {
       setIsPlaying(false);
@@ -713,10 +1172,13 @@ export function App() {
       );
     }
     setSelectedItem(null);
+    setSelectedItems([]);
     showToast("success", `Deleted ${selectedItem.kind}.`);
   }, [
     selectedItem,
+    selectedItems,
     project,
+    pushEdit,
     handleChangeCaptions,
     handleChangeVoiceovers,
     handleChangeMusicTracks,
@@ -746,7 +1208,7 @@ export function App() {
         e.key === "F3" ||
         e.key === "F7" ||
         (mod && e.shiftKey && (key === "i" || key === "j" || key === "c" || key === "k")) ||
-        (mod && (key === "u" || key === "p" || key === "f" || key === "g" || key === "h" || key === "j" || key === "k" || key === "l" || key === "r")) ||
+        (mod && (key === "u" || key === "p" || key === "f" || key === "h" || key === "j" || key === "k" || key === "l" || key === "r")) ||
         (e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight"));
 
       if (isDevToolsShortcut) {
@@ -805,13 +1267,27 @@ export function App() {
         handlePasteClipboard();
         return;
       }
+      if (mod && key === "a") {
+        e.preventDefault();
+        handleSelectAllCanvasItems();
+        return;
+      }
+      if (mod && key === "g") {
+        e.preventDefault();
+        if (e.shiftKey) {
+          handleUngroupSelected();
+        } else {
+          handleGroupSelected();
+        }
+        return;
+      }
       if (mod && key === "d") {
         e.preventDefault();
         handleDuplicateSelected();
         return;
       }
       if (e.key === "Delete" || e.key === "Backspace") {
-        if (selectedItem) {
+        if (selectedItem || selectedItems.length > 0) {
           e.preventDefault();
           handleDeleteSelected();
         }
@@ -861,6 +1337,7 @@ export function App() {
       if (e.key === "Escape") {
         setShowShortcuts(false);
         setSelectedItem(null);
+        setSelectedItems([]);
       }
     };
 
@@ -884,9 +1361,13 @@ export function App() {
     handlePasteClipboard,
     handleDuplicateSelected,
     handleDeleteSelected,
+    handleSelectAllCanvasItems,
+    handleGroupSelected,
+    handleUngroupSelected,
     handleSplitCaptionAtPlayhead,
     handleTrimChange,
     selectedItem,
+    selectedItems.length,
     currentTime,
     project.trim_start,
     project.trim_end,
@@ -941,6 +1422,17 @@ export function App() {
       });
 
       setLocalVideoUrl(objUrl);
+      setMediaLibrary((prev) => [
+        {
+          id: `lib-${Date.now()}`,
+          kind: "video",
+          name: file.name,
+          duration: probedDur,
+          url: objUrl,
+          bg_color: "#1c2436",
+        },
+        ...prev,
+      ]);
       setProject((prev) => ({
         ...prev,
         id: "local_demo",
@@ -980,6 +1472,17 @@ export function App() {
       setIsBusy("upload");
       const created = await uploadProjectVideo(file);
       setLocalVideoUrl(null);
+      setMediaLibrary((prev) => [
+        {
+          id: `lib-${Date.now()}`,
+          kind: "video",
+          name: file.name,
+          duration: created.metadata.duration || 5,
+          filename: created.active_filename,
+          bg_color: "#1c2436",
+        },
+        ...prev,
+      ]);
       setProject(created);
       setHasMainClip(true);
       setHistory([]);
@@ -987,12 +1490,175 @@ export function App() {
       setSelectedItem(null);
       setCurrentTime(0);
       setProjects(await fetchProjects());
+      setHasMainClip(true);
       showToast("success", `Uploaded ${file.name}. Next upload will append after it!`);
     } catch (err) {
       showToast("error", (err as Error).message);
     } finally {
       setIsBusy(null);
     }
+  };
+
+  const handleImportAnyMediaFile = async (file: File) => {
+    const ext = file.name.split(".").pop()?.toLowerCase() || "";
+    const isImage =
+      file.type.startsWith("image/") ||
+      ["jpg", "jpeg", "png", "webp", "gif"].includes(ext);
+    const isAudio =
+      file.type.startsWith("audio/") ||
+      ["mp3", "wav", "ogg", "m4a", "aac"].includes(ext);
+
+    if (isImage) {
+      const url = URL.createObjectURL(file);
+      const uploaded = await handleUploadAsset(file);
+      const libItem: MediaLibraryItem = {
+        id: `lib-img-${Date.now()}`,
+        kind: "image",
+        name: file.name,
+        duration: 6,
+        url,
+        filename: uploaded?.filename ?? "",
+        bg_color: "#2b1e3d",
+      };
+      setMediaLibrary((prev) => [libItem, ...prev]);
+      const ov: OverlayItem = {
+        id: `ov-${Date.now()}`,
+        kind: "image",
+        label: file.name,
+        filename: uploaded?.filename ?? "",
+        localUrl: url,
+        x: 50,
+        y: 50,
+        width: 32,
+        opacity: 1,
+        bg_color: "transparent",
+        text_color: "#FFFFFF",
+        start: Number(currentTime.toFixed(2)),
+        end: Number(Math.min(project.metadata.duration || 12, currentTime + 6).toFixed(2)),
+      };
+      handleChangeOverlays([...project.overlays, ov]);
+      showToast("success", `Added image ${file.name} to Media Library & canvas.`);
+      return;
+    }
+
+    if (isAudio) {
+      const url = URL.createObjectURL(file);
+      const uploaded = await handleUploadAsset(file);
+      const dur = uploaded?.duration || 15;
+      const libItem: MediaLibraryItem = {
+        id: `lib-aud-${Date.now()}`,
+        kind: "audio",
+        name: file.name,
+        duration: dur,
+        url,
+        filename: uploaded?.filename ?? "",
+        bg_color: "#1e1b4b",
+      };
+      setMediaLibrary((prev) => [libItem, ...prev]);
+      handleChangeMusicTracks([
+        ...project.music_tracks,
+        {
+          id: `mus-${Date.now()}`,
+          title: file.name,
+          source: "local",
+          filename: uploaded?.filename ?? "",
+          audioUrl: url,
+          start: Number(currentTime.toFixed(2)),
+          duration: dur,
+          volume: 0.7,
+        },
+      ]);
+      showToast("success", `Added audio ${file.name} to Media Library & timeline.`);
+      return;
+    }
+
+    await handleUploadFile(file);
+  };
+
+  const handleAddLibraryMediaToTimeline = (item: MediaLibraryItem) => {
+    setLastExport(null);
+    if (item.kind === "audio") {
+      const dur = Math.max(1, Math.min(item.duration, project.metadata.duration || 12));
+      handleChangeMusicTracks([
+        ...project.music_tracks,
+        {
+          id: `mus-${Date.now()}`,
+          title: item.name,
+          source: "local",
+          filename: item.filename || "",
+          audioUrl: item.url,
+          start: 0,
+          duration: dur,
+          volume: 0.6,
+        },
+      ]);
+      showToast("success", `Added ${item.name} to Audio Track.`);
+      return;
+    }
+
+    if (item.kind === "image") {
+      const start = Number(currentTime.toFixed(2));
+      const maxD = project.metadata.duration || 12;
+      const ov: OverlayItem = {
+        id: `ov-${Date.now()}`,
+        kind: item.url || item.filename ? "image" : "badge",
+        label: item.name,
+        filename: item.filename || "",
+        localUrl: item.url,
+        x: 50,
+        y: 50,
+        width: 30,
+        opacity: 1,
+        bg_color: item.bg_color || "#7c2d5c",
+        text_color: "#FFFFFF",
+        start,
+        end: Number(Math.min(maxD, start + item.duration).toFixed(2)),
+      };
+      handleChangeOverlays([...project.overlays, ov]);
+      handleSelectItem({ kind: "overlay", id: ov.id }, false);
+      showToast("success", `Added ${item.name} to canvas.`);
+      return;
+    }
+
+    pushEdit(
+      (prev) => {
+        const hasUntouchedSlideOnly =
+          prev.clips.length === 1 &&
+          !prev.clips[0].filename &&
+          !prev.clips[0].localUrl &&
+          prev.clips[0].label.startsWith("Slide 1");
+        const baseClips = hasUntouchedSlideOnly ? [] : prev.clips;
+        let cursor = 0;
+        const rippled = baseClips.map((c) => {
+          const updated = { ...c, start: Number(cursor.toFixed(2)) };
+          cursor += c.duration;
+          return updated;
+        });
+        const newClip: VideoClipItem = {
+          id: `clip-${Date.now()}`,
+          label: item.name,
+          filename: item.filename || "",
+          localUrl: item.url,
+          start: Number(cursor.toFixed(2)),
+          duration: item.duration || 5,
+          bg_color: item.bg_color || "#1e3a5f",
+        };
+        const totalDur = Number((cursor + newClip.duration).toFixed(2));
+        return {
+          ...prev,
+          clips: [...rippled, newClip],
+          trim_end: totalDur,
+          metadata: { ...prev.metadata, duration: totalDur },
+        };
+      },
+      (next) => ({
+        clips: next.clips,
+        trim_end: next.trim_end,
+        metadata: next.metadata,
+      })
+    );
+    setHasMainClip(true);
+    showToast("success", `Added ${item.name} (${item.duration}s) to timeline.`);
   };
 
   const handleCreateBlankProject = async (
@@ -1324,24 +1990,76 @@ export function App() {
     }
   };
 
+  const triggerBrowserDownload = useCallback(
+    async (url: string, filename: string) => {
+      try {
+        let href = url;
+        let tempUrl: string | null = null;
+        if (!url.startsWith("blob:") && !url.startsWith("data:")) {
+          const resp = await fetch(url);
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const blob = await resp.blob();
+          href = URL.createObjectURL(blob);
+          tempUrl = href;
+        }
+        const dl = document.createElement("a");
+        dl.style.display = "none";
+        dl.href = href;
+        dl.download = filename;
+        document.body.appendChild(dl);
+        dl.click();
+        window.setTimeout(() => {
+          dl.remove();
+          if (tempUrl) URL.revokeObjectURL(tempUrl);
+        }, 2000);
+      } catch (err) {
+        showToast("error", `Download failed: ${(err as Error).message}`);
+      }
+    },
+    [showToast]
+  );
+
   const handleExportMp4 = async (opts: {
     burn_subtitles: boolean;
     normalize_audio: boolean;
     include_srt: boolean;
+    format?: "MP4" | "WebM";
+    fps?: number;
+    quality?: string;
   }): Promise<ExportResult | null> => {
     try {
       setIsBusy("export");
       setLastExport(null);
       setExportProgress(5);
-      if (backendOnline && project.active_filename && capabilities?.ffmpeg) {
-        const result = await exportProjectMp4(project.id, opts);
-        setLastExport(result);
-        const dl = document.createElement("a");
-        dl.href = result.mp4_url;
-        dl.download = result.mp4_filename;
-        dl.click();
-        showToast("success", `Exported ${result.mp4_filename} to outputs/`);
-        return result;
+
+      const hasBrowserOnlyEdits =
+        opts.format === "WebM" ||
+        project.elements.length > 0 ||
+        project.draw_strokes.length > 0 ||
+        project.overlays.some((ov) => Boolean(ov.preset_id)) ||
+        project.clips.some((c) => Boolean(c.localUrl) || !c.filename);
+
+      if (
+        backendOnline &&
+        project.active_filename &&
+        capabilities?.ffmpeg &&
+        project.id !== "local_demo" &&
+        !hasBrowserOnlyEdits
+      ) {
+        try {
+          await patchProject(project.id, project);
+          const result = await exportProjectMp4(project.id, {
+            burn_subtitles: opts.burn_subtitles,
+            normalize_audio: opts.normalize_audio,
+            include_srt: opts.include_srt,
+          });
+          setLastExport(result);
+          await triggerBrowserDownload(result.mp4_url, result.mp4_filename);
+          showToast("success", `Exported ${result.mp4_filename}! Click Save below if blocked.`);
+          return result;
+        } catch {
+          // Fall back cleanly to browser canvas export if FFmpeg backend fails
+        }
       }
 
       const clientOut = await exportProjectInBrowser(
@@ -1350,6 +2068,9 @@ export function App() {
         {
           burn_subtitles: opts.burn_subtitles,
           include_srt: opts.include_srt,
+          format: opts.format,
+          fps: opts.fps,
+          quality: opts.quality,
         },
         (pct) => setExportProgress(pct)
       );
@@ -1361,11 +2082,13 @@ export function App() {
         srt_url: clientOut.srtUrl,
       };
       setLastExport(result);
-      const dl = document.createElement("a");
-      dl.href = clientOut.videoUrl;
-      dl.download = clientOut.videoFilename;
-      dl.click();
-      showToast("success", `Downloaded ${clientOut.videoFilename}!`);
+      await triggerBrowserDownload(clientOut.videoUrl, clientOut.videoFilename);
+      if (clientOut.srtUrl && clientOut.srtFilename) {
+        window.setTimeout(() => {
+          void triggerBrowserDownload(clientOut.srtUrl!, clientOut.srtFilename!);
+        }, 400);
+      }
+      showToast("success", `Exported ${clientOut.videoFilename}!`);
       return result;
     } catch (err) {
       showToast("error", (err as Error).message);
@@ -1413,7 +2136,7 @@ export function App() {
         }
         e.preventDefault();
       }}
-      className="h-screen w-screen overflow-hidden flex flex-col bg-[#111317] text-zinc-100"
+      className="h-screen w-screen overflow-hidden flex flex-col bg-[#0d0d16] text-zinc-100"
     >
       <input
         ref={quickUploadRef}
@@ -1445,11 +2168,7 @@ export function App() {
       <TopBar
         project={project}
         projects={projects}
-        capabilities={capabilities}
-        backendOnline={backendOnline}
         isBusy={isBusy}
-        exportProgress={exportProgress}
-        lastExport={lastExport}
         toolMode={toolMode}
         canUndo={history.length > 0}
         canRedo={future.length > 0}
@@ -1457,15 +2176,23 @@ export function App() {
         onUndo={handleUndo}
         onRedo={handleRedo}
         onOpenShortcuts={() => setShowShortcuts(true)}
-        onChangeStyle={handleChangeStyle}
         onSelectProject={handleSelectProject}
         onOpenNewProject={() => setShowNewProjectModal(true)}
         onUploadFile={handleUploadFile}
         onCreateDemo={handleCreateDemo}
         onRenameProject={handleRenameProject}
-        onRemoveSilence={handleRemoveSilence}
-        onRevertSource={handleRevertSource}
-        onExportMp4={handleExportMp4}
+        onSaveProject={() => showToast("success", "Project saved locally.")}
+        onOpenExportSettings={() =>
+          setRightTab((t) => (t === "export" ? "video" : "export"))
+        }
+        userProfile={userProfile}
+        onOpenAuth={() => setShowAuthModal(true)}
+        onOpenAdmin={() => setShowAdminModal(true)}
+        onSignOut={async () => {
+          if (supabase) await supabase.auth.signOut();
+          setUserProfile(null);
+          showToast("success", "Signed out.");
+        }}
       />
 
       <div className="flex-1 min-h-0 flex flex-row overflow-hidden">
@@ -1506,7 +2233,7 @@ export function App() {
           onToggleOpen={() => setInspectorOpen((o) => !o)}
           onSeek={handleSeek}
           onSelectCaption={(id) =>
-            setSelectedItem(id ? { kind: "caption", id } : null)
+            handleSelectItem(id ? { kind: "caption", id } : null, false)
           }
           onChangeCaptions={handleChangeCaptions}
           onChangeStyle={handleChangeStyle}
@@ -1533,7 +2260,25 @@ export function App() {
           }
           onSelectProject={handleSelectProject}
           onUploadFile={handleUploadFile}
+          onImportMediaFile={handleImportAnyMediaFile}
+          mediaLibrary={mediaLibrary}
+          onAddLibraryMediaToTimeline={handleAddLibraryMediaToTimeline}
           onCreateDemo={handleCreateDemo}
+          selectedCutIndex={selectedCutIndex}
+          onChangeClips={handleChangeClips}
+          onClearCutIndex={() => setSelectedCutIndex(null)}
+          onSelectElementItem={(target) => handleSelectItem(target, false)}
+          selectedEffectId={selectedEffectPreset?.id ?? null}
+          onSelectEffectPreset={(preset) => {
+            handleSelectItem(null, false);
+            setSelectedCutIndex(null);
+            setSelectedEffectPreset(preset);
+            setRightTab("effect");
+          }}
+          onSwitchTab={(tab) => {
+            setActiveTab(tab);
+            setInspectorOpen(true);
+          }}
         />
 
         <main className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
@@ -1546,18 +2291,25 @@ export function App() {
             activeTab={activeTab}
             toolMode={toolMode}
             selectedItem={selectedItem}
+            selectedItems={selectedItems}
             animReplayKey={animReplayKey}
             previewTx={previewTx}
             drawTool={drawTool}
             drawColor={drawColor}
             drawSize={drawSize}
             drawOpacity={drawOpacity}
-            onSelectItem={setSelectedItem}
+            onSelectItem={handleSelectItem}
+            onSelectAllCanvasItems={handleSelectAllCanvasItems}
+            onGroupSelected={handleGroupSelected}
+            onUngroupSelected={handleUngroupSelected}
+            onDuplicateSelected={handleDuplicateSelected}
+            onDeleteSelected={handleDeleteSelected}
             onTimeUpdate={setCurrentTime}
             onPlayingChange={setIsPlaying}
             onSeek={handleSeek}
             onDetectedDuration={handleDetectedDuration}
             onChangeStyle={handleChangeStyle}
+            onChangeCaptions={handleChangeCaptions}
             onChangeCanvasTransform={handleChangeCanvasTransform}
             onChangeElements={handleChangeElements}
             onChangeOverlays={handleChangeOverlays}
@@ -1565,39 +2317,132 @@ export function App() {
             onChangeWatermarkRemovals={handleChangeWatermarkRemovals}
             onChangeBrandWatermark={handleChangeBrandWatermark}
           />
-
-          <BottomTimeline
-            duration={project.metadata.duration}
-            clips={project.clips}
-            currentTime={currentTime}
-            trimStart={project.trim_start}
-            trimEnd={project.trim_end}
-            timelineZoom={timelineZoom}
-            captions={project.captions}
-            voiceovers={project.voiceovers}
-            musicTracks={project.music_tracks}
-            elements={project.elements}
-            overlays={project.overlays}
-            transition={project.transition}
-            selectedItem={selectedItem}
-            silenceRemoved={project.silence_removed}
-            onSeek={handleSeek}
-            onTimelineZoomChange={setTimelineZoom}
-            onTrimChange={handleTrimChange}
-            onChangeCaptions={handleChangeCaptions}
-            onChangeVoiceovers={handleChangeVoiceovers}
-            onChangeMusicTracks={handleChangeMusicTracks}
-            onChangeElements={handleChangeElements}
-            onChangeOverlays={handleChangeOverlays}
-            onAddSlide5s={handleAddSlide5s}
-            onAppendVideoClick={() => appendVideoRef.current?.click()}
-            onSelectItem={setSelectedItem}
-            onDuplicateSelected={handleDuplicateSelected}
-            onSplitCaptionAtPlayhead={handleSplitCaptionAtPlayhead}
-            onDeleteSelected={handleDeleteSelected}
-          />
         </main>
+
+        <RightInspector
+          project={project}
+          activeTab={rightTab}
+          selectedItem={selectedItem}
+          selectedCount={selectedItems.length}
+          selectedCutIndex={selectedCutIndex}
+          availableFonts={capabilities?.bengali_fonts ?? []}
+          backendOnline={backendOnline}
+          capabilities={capabilities}
+          isBusy={isBusy}
+          exportProgress={exportProgress}
+          lastExport={lastExport}
+          onSelectTab={(t) => {
+            if (t !== "transition") setSelectedCutIndex(null);
+            setRightTab(t);
+          }}
+          onClearSelection={() => {
+            handleSelectItem(null, false);
+            setSelectedCutIndex(null);
+          }}
+          onChangeClips={handleChangeClips}
+          onResizeClip={handleResizeClip}
+          onChangeCaptions={handleChangeCaptions}
+          onChangeVoiceovers={handleChangeVoiceovers}
+          onChangeMusicTracks={handleChangeMusicTracks}
+          onChangeElements={handleChangeElements}
+          onChangeOverlays={handleChangeOverlays}
+          onChangeCanvasTransform={handleChangeCanvasTransform}
+          onChangeCanvasSize={handleChangeCanvasSize}
+          onChangeStyle={handleChangeStyle}
+          onChangeTransition={handleChangeTransition}
+          onTrimChange={handleTrimChange}
+          onToggleNormalizeAudio={handleToggleNormalizeAudio}
+          onReplayAnimation={() => setAnimReplayKey((k) => k + 1)}
+          onPreviewTransition={(xfade) =>
+            setPreviewTx({ xfade, key: Date.now() })
+          }
+          onOpenLeftTransitions={() => {
+            setActiveTab("transitions");
+            setInspectorOpen(true);
+          }}
+          onRemoveSilence={handleRemoveSilence}
+          onRevertSource={handleRevertSource}
+          onSplitCaptionAtPlayhead={handleSplitCaptionAtPlayhead}
+          onDuplicateSelected={handleDuplicateSelected}
+          onDeleteSelected={handleDeleteSelected}
+          onGroupSelected={handleGroupSelected}
+          onUngroupSelected={handleUngroupSelected}
+          selectedEffectPreset={selectedEffectPreset}
+          onChangeVideoEffect={handleChangeVideoEffect}
+          onExportMp4={handleExportMp4}
+          onDownloadExport={triggerBrowserDownload}
+        />
       </div>
+
+      <BottomTimeline
+        duration={project.metadata.duration}
+        clips={project.clips}
+        currentTime={currentTime}
+        trimStart={project.trim_start}
+        trimEnd={project.trim_end}
+        timelineZoom={timelineZoom}
+        captions={project.captions}
+        voiceovers={project.voiceovers}
+        musicTracks={project.music_tracks}
+        elements={project.elements}
+        overlays={project.overlays}
+        transition={project.transition}
+        videoEffect={project.video_effect}
+        selectedItem={selectedItem}
+        silenceRemoved={project.silence_removed}
+        hasClipboard={Boolean(clipboard)}
+        onSeek={handleSeek}
+        onOpenEffectSettings={() => {
+          handleSelectItem(null, false);
+          setActiveTab("effects");
+          setInspectorOpen(true);
+          setRightTab("effect");
+        }}
+        onTimelineZoomChange={setTimelineZoom}
+        onTrimChange={handleTrimChange}
+        onChangeCaptions={handleChangeCaptions}
+        onChangeVoiceovers={handleChangeVoiceovers}
+        onChangeMusicTracks={handleChangeMusicTracks}
+        onChangeElements={handleChangeElements}
+        onChangeOverlays={handleChangeOverlays}
+        onAddSlide5s={handleAddSlide5s}
+        onResizeClip={handleResizeClip}
+        onAppendVideoClick={() => appendVideoRef.current?.click()}
+        onSelectItem={(it) => handleSelectItem(it, false)}
+        onSelectAudioTrack={() => {
+          handleSelectItem(null, false);
+          setSelectedCutIndex(null);
+          setActiveTab("music");
+          setInspectorOpen(true);
+          setRightTab("audio");
+        }}
+        onOpenClipTransition={(clipIndex) => {
+          handleSelectItem(null, false);
+          setSelectedCutIndex(clipIndex);
+          setActiveTab("transitions");
+          setInspectorOpen(true);
+          setRightTab("transition");
+        }}
+        onCopySelected={handleCopySelected}
+        onPasteAtTime={(t) => {
+          if (clipboard) pasteClipboardItem(clipboard, t);
+        }}
+        onFocusItemTab={(kind) => {
+          const tabMap = {
+            video: "uploads",
+            caption: "subtitles",
+            voiceover: "voiceover",
+            music: "music",
+            element: "elements",
+            overlay: "overlays",
+          } as const;
+          setActiveTab(tabMap[kind]);
+          setInspectorOpen(true);
+        }}
+        onDuplicateSelected={handleDuplicateSelected}
+        onSplitCaptionAtPlayhead={handleSplitCaptionAtPlayhead}
+        onDeleteSelected={handleDeleteSelected}
+      />
 
       {/* New Project Canvas Size Setup Modal */}
       <NewProjectModal
@@ -1605,6 +2450,23 @@ export function App() {
         onClose={() => setShowNewProjectModal(false)}
         onCreateBlank={handleCreateBlankProject}
         onCreateDemo={handleCreateDemo}
+      />
+
+      {/* Supabase Auth Login / Signup Modal */}
+      <AuthModal
+        isOpen={showAuthModal}
+        onClose={() => setShowAuthModal(false)}
+        onAuthSuccess={() => {
+          void refreshAuthStatus();
+          showToast("success", "Signed in to Video Studio!");
+        }}
+      />
+
+      {/* Admin Dashboard Modal (role === 'admin') */}
+      <AdminPanelModal
+        isOpen={showAdminModal}
+        onClose={() => setShowAdminModal(false)}
+        onToast={showToast}
       />
 
       {/* Keyboard Shortcuts Cheat-Sheet Modal */}

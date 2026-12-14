@@ -13,6 +13,16 @@ from typing import Optional
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 ROOT_DIR = BACKEND_DIR.parent
 
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv(ROOT_DIR / ".env")
+    load_dotenv(BACKEND_DIR / ".env")
+except Exception:
+    pass
+
+DEFAULT_STORAGE_LIMIT_BYTES = 524_288_000  # 500 MB free quota
+
 UPLOADS_DIR = Path(os.environ.get("DV_UPLOADS_DIR", ROOT_DIR / "uploads"))
 OUTPUTS_DIR = Path(os.environ.get("DV_OUTPUTS_DIR", ROOT_DIR / "outputs"))
 PROJECTS_DIR = Path(os.environ.get("DV_PROJECTS_DIR", ROOT_DIR / "projects"))
@@ -142,3 +152,35 @@ def subprocess_kwargs() -> dict:
         if create_no_window:
             kwargs["creationflags"] = create_no_window
     return kwargs
+
+
+def get_supabase_settings() -> dict[str, str]:
+    return {
+        "url": os.environ.get("SUPABASE_URL", "").strip().rstrip("/"),
+        "service_role_key": os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip(),
+        "jwt_secret": os.environ.get("SUPABASE_JWT_SECRET", "").strip(),
+    }
+
+
+def supabase_configured() -> bool:
+    cfg = get_supabase_settings()
+    return bool(cfg["url"] and cfg["service_role_key"] and cfg["jwt_secret"])
+
+
+def get_r2_settings() -> dict[str, str]:
+    return {
+        "account_id": os.environ.get("R2_ACCOUNT_ID", "").strip(),
+        "access_key_id": os.environ.get("R2_ACCESS_KEY_ID", "").strip(),
+        "secret_access_key": os.environ.get("R2_SECRET_ACCESS_KEY", "").strip(),
+        "bucket_name": os.environ.get("R2_BUCKET_NAME", "devil-video-media").strip(),
+        "public_url": os.environ.get("R2_PUBLIC_URL", "").strip().rstrip("/"),
+    }
+
+
+def r2_configured() -> bool:
+    cfg = get_r2_settings()
+    return bool(cfg["account_id"] and cfg["access_key_id"] and cfg["secret_access_key"] and cfg["bucket_name"])
+
+
+def auth_required_strict() -> bool:
+    return os.environ.get("DV_REQUIRE_AUTH", "false").strip().lower() in ("1", "true", "yes")

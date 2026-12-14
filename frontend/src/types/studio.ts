@@ -6,6 +6,11 @@ export interface CaptionSegment {
   end: number;
   text: string;
   language?: string | null;
+  position?: SubtitlePosition | null;
+  pos_x?: number | null;
+  pos_y?: number | null;
+  rotation?: number | null;
+  group_id?: string | null;
 }
 
 export type SubtitlePosition = "bottom" | "center" | "top" | "custom";
@@ -28,6 +33,7 @@ export interface SubtitleStyle {
   animation: string;
   animation_duration: number;
   rotation?: number;
+  group_id?: string | null;
 }
 
 export interface TransitionConfig {
@@ -79,6 +85,7 @@ export type ElementPatternType =
 
 export interface ShapeElementItem {
   id: string;
+  label?: string;
   shape: ElementShapeType;
   pattern: ElementPatternType;
   fill_color: string;
@@ -91,11 +98,16 @@ export interface ShapeElementItem {
   rotation: number;
   start: number;
   end: number;
+  shadow_enabled?: boolean;
+  shadow_color?: string;
+  animation?: string;
+  group_id?: string | null;
 }
 
 export interface OverlayItem {
   id: string;
   kind: "badge" | "image" | "vignette";
+  preset_id?: string;
   label: string;
   filename: string;
   localUrl?: string;
@@ -106,8 +118,19 @@ export interface OverlayItem {
   bg_color: string;
   text_color: string;
   rotation?: number;
+  font_family?: string;
+  font_size?: number;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  align?: "left" | "center" | "right";
+  bg_enabled?: boolean;
+  shadow_enabled?: boolean;
+  shadow_color?: string;
+  animation?: string;
   start: number;
   end: number;
+  group_id?: string | null;
 }
 
 export interface DrawStrokeItem {
@@ -130,6 +153,7 @@ export interface WatermarkRemovalRegion {
   width: number;
   height: number;
   blur_strength: number;
+  group_id?: string | null;
 }
 
 export interface BrandWatermarkConfig {
@@ -154,6 +178,8 @@ export interface VideoClipItem {
   start: number;
   duration: number;
   bg_color?: string;
+  transition?: string;
+  transition_duration?: number;
 }
 
 export interface VideoMetadata {
@@ -167,6 +193,15 @@ export interface VideoMetadata {
 
 export type CaptionLanguage = "auto" | "bn" | "en";
 export type WhisperModelSize = "tiny" | "base" | "small" | "medium";
+
+export interface VideoEffectConfig {
+  effect_id: string;
+  name: string;
+  duration: number;
+  ease: "Ease In Out" | "Linear" | "Ease In" | "Ease Out" | "Bounce";
+  opacity: number;
+  apply_to: "in" | "out" | "both";
+}
 
 export interface Project {
   id: string;
@@ -182,6 +217,7 @@ export interface Project {
   metadata: VideoMetadata;
   subtitle_style: SubtitleStyle;
   transition: TransitionConfig;
+  video_effect?: VideoEffectConfig | null;
   canvas_transform: CanvasTransform;
   captions: CaptionSegment[];
   clips: VideoClipItem[];
@@ -213,6 +249,12 @@ export interface BengaliFontInfo {
   bengali_ready: string;
 }
 
+export interface FeatureFlagsConfig {
+  free_user_whisper_enabled: boolean;
+  free_user_tts_enabled: boolean;
+  free_user_server_export_enabled: boolean;
+}
+
 export interface Capabilities {
   ffmpeg: string | null;
   ffprobe: string | null;
@@ -221,6 +263,7 @@ export interface Capabilities {
   local_tts: string;
   bengali_fonts: BengaliFontInfo[];
   platform: string;
+  feature_flags?: FeatureFlagsConfig;
 }
 
 export interface ExportResult {
@@ -229,4 +272,53 @@ export interface ExportResult {
   mp4_url: string;
   srt_filename: string | null;
   srt_url: string | null;
+}
+
+export interface MediaLibraryItem {
+  id: string;
+  kind: "video" | "image" | "audio";
+  name: string;
+  duration: number;
+  url?: string;
+  filename?: string;
+  bg_color?: string;
+  gradient?: string;
+}
+
+export interface UserProfile {
+  id: string;
+  email: string;
+  role: "user" | "admin";
+  storage_used_bytes: number;
+  storage_limit_bytes: number;
+  is_banned: boolean;
+  created_at: string;
+}
+
+export interface MediaAssetRecord {
+  id: string;
+  user_id: string;
+  r2_key: string;
+  file_size_bytes: number;
+  mime_type: string;
+  created_at: string;
+}
+
+export interface AuthSessionStatusResponse {
+  authenticated: boolean;
+  cloud_configured: boolean;
+  r2_configured: boolean;
+  require_auth: boolean;
+  profile: UserProfile | null;
+  feature_flags?: FeatureFlagsConfig;
+}
+
+export interface AdminOverviewResponse {
+  total_users: number;
+  total_projects: number;
+  total_assets: number;
+  total_storage_used_bytes: number;
+  r2_global_quota_bytes: number;
+  feature_flags: FeatureFlagsConfig;
+  users: UserProfile[];
 }
