@@ -1,10 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  Activity,
   ArrowLeft,
   Ban,
+  BarChart3,
+  BookOpen,
   CheckCircle2,
+  Cloud,
+  Database,
+  ExternalLink,
+  Film,
   FolderKanban,
   HardDrive,
+  LayoutDashboard,
   Loader2,
   Lock,
   LogIn,
@@ -12,12 +20,15 @@ import {
   Search,
   Server,
   Shield,
+  Sliders,
   Sparkles,
   Trash2,
+  TrendingUp,
   Users,
   Volume2,
 } from "lucide-react";
 import {
+  claimAdminAccess,
   cleanupOrphanAssets,
   deleteAdminAsset,
   fetchAdminAssets,
@@ -25,6 +36,7 @@ import {
   updateAdminFeatureFlags,
   updateAdminUser,
 } from "../api/client";
+import { supabaseConfigured } from "../lib/supabase";
 import type {
   AdminOverviewResponse,
   FeatureFlagsConfig,
@@ -35,8 +47,12 @@ import type {
 interface AdminPageProps {
   userProfile: UserProfile | null;
   featureFlags: FeatureFlagsConfig;
+  backendOnline?: boolean;
+  localProjectsCount?: number;
   onNavigateStudio: () => void;
   onOpenAuth: () => void;
+  onEnableLocalAdmin?: () => void;
+  onProfilePromoted?: (profile: UserProfile) => void;
   onFeatureFlagsUpdated: (flags: FeatureFlagsConfig) => void;
   onToast: (kind: "error" | "success", msg: string) => void;
 }
@@ -54,14 +70,23 @@ function formatBytes(bytes: number): string {
 export const AdminPage: React.FC<AdminPageProps> = ({
   userProfile,
   featureFlags,
+  backendOnline = true,
+  localProjectsCount = 1,
   onNavigateStudio,
   onOpenAuth,
+  onEnableLocalAdmin,
+  onProfilePromoted,
   onFeatureFlagsUpdated,
   onToast,
 }) => {
   const isAdmin = userProfile?.role === "admin" && !userProfile.is_banned;
+  const isLocalAdmin = userProfile?.id === "local-admin" || !backendOnline || !supabaseConfigured;
 
   const [loading, setLoading] = useState(false);
+  const [claiming, setClaiming] = useState(false);
+  const [activeSection, setActiveSection] = useState<
+    "dashboard" | "users" | "media" | "flags"
+  >("dashboard");
   const [overview, setOverview] = useState<AdminOverviewResponse | null>(null);
   const [assets, setAssets] = useState<MediaAssetRecord[]>([]);
   const [userSearch, setUserSearch] = useState("");
@@ -71,6 +96,36 @@ export const AdminPage: React.FC<AdminPageProps> = ({
 
   const loadAdminData = useCallback(async () => {
     if (!isAdmin) return;
+    if (isLocalAdmin) {
+      const localAdminUser: UserProfile = userProfile ?? {
+        id: "local-admin",
+        email: "admin@local.studio",
+        role: "admin",
+        storage_used_bytes: 0,
+        storage_limit_bytes: 524288000,
+        is_banned: false,
+      };
+      const localOv: AdminOverviewResponse = {
+        total_users: 1,
+        total_projects: localProjectsCount,
+        total_assets: 0,
+        total_storage_used_bytes: localAdminUser.storage_used_bytes,
+        r2_global_quota_bytes: TEN_GB_BYTES,
+        feature_flags: featureFlags,
+        users: [localAdminUser],
+      };
+      setOverview((prev) => prev ?? localOv);
+      setQuotaDrafts((prev) =>
+        Object.keys(prev).length > 0
+          ? prev
+          : {
+              [localAdminUser.id]: String(
+                Math.round(localAdminUser.storage_limit_bytes / (1024 * 1024))
+              ),
+            }
+      );
+      return;
+    }
     setLoading(true);
     try {
       const [ov, asList] = await Promise.all([
@@ -92,7 +147,16 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [assetSort, isAdmin, onFeatureFlagsUpdated, onToast]);
+  }, [
+    assetSort,
+    featureFlags,
+    isAdmin,
+    isLocalAdmin,
+    localProjectsCount,
+    onFeatureFlagsUpdated,
+    onToast,
+    userProfile,
+  ]);
 
   useEffect(() => {
     void loadAdminData();
@@ -138,7 +202,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
               Current session: {userProfile ? `${userProfile.email} (${userProfile.role})` : "Guest (Not signed in)"}
             </div>
           </div>
-          <div className="flex items-center justify-center gap-2.5 pt-1">
+          <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
             <button
               type="button"
               data-testid="admin-back-studio-btn"
@@ -148,6 +212,40 @@ export const AdminPage: React.FC<AdminPageProps> = ({
               <ArrowLeft className="w-3.5 h-3.5" />
               <span>Back to Studio</span>
             </button>
+            {userProfile && backendOnline && supabaseConfigured && (
+              <button
+                type="button"
+                data-testid="admin-claim-btn"
+                disabled={claiming}
+                onClick={async () => {
+                  setClaiming(true);
+                  try {
+                    const promoted = await claimAdminAccess();
+                    onProfilePromoted?.(promoted);
+                    onToast("success", `Admin role granted to ${promoted.email}`);
+                  } catch (err) {
+                    onToast("error", (err as Error).message);
+                  } finally {
+                    setClaiming(false);
+                  }
+                }}
+                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold flex items-center gap-1.5 transition shadow disabled:opacity-60"
+              >
+                <Shield className="w-3.5 h-3.5" />
+                <span>{claiming ? "Claiming..." : "Claim Admin Access"}</span>
+              </button>
+            )}
+            {(!backendOnline || !supabaseConfigured) && onEnableLocalAdmin && (
+              <button
+                type="button"
+                data-testid="admin-local-enter-btn"
+                onClick={onEnableLocalAdmin}
+                className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-semibold flex items-center gap-1.5 transition shadow"
+              >
+                <Shield className="w-3.5 h-3.5" />
+                <span>Enable Local Studio Admin</span>
+              </button>
+            )}
             <button
               type="button"
               data-testid="admin-signin-btn"
@@ -155,7 +253,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
               className="px-4 py-2 rounded-xl bg-[#6c5ce7] hover:bg-[#5f4de0] text-xs font-semibold text-white flex items-center gap-1.5 transition shadow"
             >
               <LogIn className="w-3.5 h-3.5" />
-              <span>Sign In</span>
+              <span>{userProfile ? "Switch Account" : "Sign In"}</span>
             </button>
           </div>
         </div>
@@ -164,6 +262,20 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   }
 
   const handleToggleBan = async (u: UserProfile) => {
+    if (isLocalAdmin) {
+      setOverview((prev) =>
+        prev
+          ? {
+              ...prev,
+              users: prev.users.map((item) =>
+                item.id === u.id ? { ...item, is_banned: !u.is_banned } : item
+              ),
+            }
+          : prev
+      );
+      onToast("success", `${u.email} ${!u.is_banned ? "banned" : "unbanned"} (local).`);
+      return;
+    }
     try {
       const updated = await updateAdminUser(u.id, { is_banned: !u.is_banned });
       setOverview((prev) =>
@@ -181,6 +293,18 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   };
 
   const handleRoleChange = async (u: UserProfile, role: "user" | "admin") => {
+    if (isLocalAdmin) {
+      setOverview((prev) =>
+        prev
+          ? {
+              ...prev,
+              users: prev.users.map((item) => (item.id === u.id ? { ...item, role } : item)),
+            }
+          : prev
+      );
+      onToast("success", `Updated ${u.email} role to ${role} (local).`);
+      return;
+    }
     try {
       const updated = await updateAdminUser(u.id, { role });
       setOverview((prev) =>
@@ -200,6 +324,22 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   const handleQuotaSave = async (u: UserProfile, overrideMb?: number) => {
     const mb = Math.max(50, overrideMb ?? (Number(quotaDrafts[u.id]) || 500));
     setQuotaDrafts((prev) => ({ ...prev, [u.id]: String(mb) }));
+    if (isLocalAdmin) {
+      setOverview((prev) =>
+        prev
+          ? {
+              ...prev,
+              users: prev.users.map((item) =>
+                item.id === u.id
+                  ? { ...item, storage_limit_bytes: Math.round(mb * 1024 * 1024) }
+                  : item
+              ),
+            }
+          : prev
+      );
+      onToast("success", `Set ${u.email} quota to ${mb} MB (local).`);
+      return;
+    }
     try {
       const updated = await updateAdminUser(u.id, {
         storage_limit_bytes: Math.round(mb * 1024 * 1024),
@@ -243,6 +383,15 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   };
 
   const handleToggleFlag = async (key: keyof FeatureFlagsConfig) => {
+    const nextLocal: FeatureFlagsConfig = {
+      ...featureFlags,
+      [key]: !featureFlags[key],
+    };
+    if (isLocalAdmin) {
+      onFeatureFlagsUpdated(nextLocal);
+      onToast("success", "Updated studio feature flag (local).");
+      return;
+    }
     try {
       const nextFlags = await updateAdminFeatureFlags({ [key]: !featureFlags[key] });
       onFeatureFlagsUpdated(nextFlags);
@@ -269,112 +418,532 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     return true;
   });
 
+  // Comparative chart datasets (compare all platform metrics, user quotas, and media breakdown)
+  const usersList = overview?.users ?? [];
+  const adminUsersCount = usersList.filter((u) => u.role === "admin").length;
+  const standardUsersCount = Math.max(0, usersList.length - adminUsersCount);
+  const activeUsersCount = usersList.filter((u) => !u.is_banned).length;
+  const bannedUsersCount = usersList.filter((u) => u.is_banned).length;
+  const enabledFlagsCount = [
+    featureFlags.free_user_whisper_enabled,
+    featureFlags.free_user_tts_enabled,
+    featureFlags.free_user_server_export_enabled,
+  ].filter(Boolean).length;
+
+  const platformCompareMetrics = [
+    {
+      label: "Active Users",
+      value: activeUsersCount,
+      color: "from-[#6c5ce7] to-[#a29bfe]",
+      textColor: "text-[#a29bfe]",
+    },
+    {
+      label: "Admins",
+      value: adminUsersCount,
+      color: "from-amber-500 to-amber-300",
+      textColor: "text-amber-300",
+    },
+    {
+      label: "Projects",
+      value: overview?.total_projects ?? localProjectsCount,
+      color: "from-sky-500 to-cyan-300",
+      textColor: "text-sky-300",
+    },
+    {
+      label: "Media Files",
+      value: overview?.total_assets ?? assets.length,
+      color: "from-emerald-500 to-teal-300",
+      textColor: "text-emerald-300",
+    },
+    {
+      label: "AI Flags ON",
+      value: enabledFlagsCount,
+      color: "from-fuchsia-500 to-pink-400",
+      textColor: "text-pink-300",
+    },
+    {
+      label: "Banned / Flagged",
+      value: bannedUsersCount + orphanOrBannedAssetIds.size,
+      color: "from-rose-500 to-orange-400",
+      textColor: "text-rose-300",
+    },
+  ];
+  const maxCompareVal = Math.max(1, ...platformCompareMetrics.map((m) => m.value));
+
+  const mediaBreakdown = useMemo(() => {
+    let videoBytes = 0;
+    let imageBytes = 0;
+    let audioBytes = 0;
+    let otherBytes = 0;
+    assets.forEach((a) => {
+      if (a.mime_type.startsWith("video/")) videoBytes += a.file_size_bytes;
+      else if (a.mime_type.startsWith("image/")) imageBytes += a.file_size_bytes;
+      else if (a.mime_type.startsWith("audio/")) audioBytes += a.file_size_bytes;
+      else otherBytes += a.file_size_bytes;
+    });
+    const usedTotal = Math.max(
+      1,
+      videoBytes + imageBytes + audioBytes + otherBytes || totalUsedBytes || 1
+    );
+    const items = [
+      { label: "Video Clips", bytes: videoBytes, color: "#6c5ce7" },
+      { label: "Images", bytes: imageBytes, color: "#38bdf8" },
+      { label: "Audio / TTS", bytes: audioBytes, color: "#10b981" },
+      {
+        label: "Other / System",
+        bytes: otherBytes + (videoBytes + imageBytes + audioBytes === 0 ? totalUsedBytes : 0),
+        color: "#f59e0b",
+      },
+    ];
+    let offset = 0;
+    const radius = 36;
+    const circumference = 2 * Math.PI * radius;
+    const slices = items.map((item) => {
+      const ratio = item.bytes / usedTotal;
+      const dash = ratio * circumference;
+      const slice = { ...item, pct: Math.round(ratio * 100), dash, offset };
+      offset += dash;
+      return slice;
+    });
+    return { slices, circumference, radius };
+  }, [assets, totalUsedBytes]);
+
+  const navItems = [
+    { id: "dashboard", label: "Dashboard & Charts", icon: LayoutDashboard, badge: null },
+    { id: "users", label: "User Management", icon: Users, badge: usersList.length },
+    { id: "media", label: "Media & R2 Cleanup", icon: HardDrive, badge: assets.length },
+    { id: "flags", label: "Feature Flags", icon: Sliders, badge: `${enabledFlagsCount}/3` },
+  ] as const;
+
+  const resourceLinks = [
+    {
+      label: "Video Studio Editor",
+      desc: "Return to timeline workspace",
+      icon: Film,
+      onClick: onNavigateStudio,
+      href: null as string | null,
+    },
+    {
+      label: "FastAPI API Docs",
+      desc: "Swagger / OpenAPI reference",
+      icon: BookOpen,
+      onClick: null,
+      href: "/api/capabilities",
+    },
+    {
+      label: "Supabase Console",
+      desc: "Auth, PostgreSQL & RLS",
+      icon: Database,
+      onClick: null,
+      href: "https://supabase.com/dashboard",
+    },
+    {
+      label: "Cloudflare R2",
+      desc: "Object storage & buckets",
+      icon: Cloud,
+      onClick: null,
+      href: "https://dash.cloudflare.com",
+    },
+    {
+      label: "Run System Sync",
+      desc: "Refresh usage & diagnostics",
+      icon: Activity,
+      onClick: () => void loadAdminData(),
+      href: null as string | null,
+    },
+  ];
+
+  const showAll = activeSection === "dashboard";
+
   return (
     <div
       data-testid="admin-page-dashboard"
-      className="h-screen w-screen bg-[#0d0d16] text-zinc-100 flex flex-col overflow-hidden"
+      className="h-screen w-screen bg-[#0b0b14] text-zinc-100 flex overflow-hidden"
     >
-      {/* Top Header */}
-      <header className="h-14 shrink-0 px-5 border-b border-[#25253d] bg-[#131320] flex items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
+      {/* Left Admin Sidebar */}
+      <aside
+        data-testid="admin-sidebar"
+        className="w-64 shrink-0 border-r border-[#23233a] bg-[#11111d] flex flex-col justify-between min-h-0"
+      >
+        <div className="flex flex-col min-h-0 overflow-y-auto p-3.5 space-y-5">
+          {/* Brand Header */}
+          <div className="flex items-center gap-2.5 px-1.5 pt-0.5">
+            <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-[#6c5ce7] to-[#4f46e5] flex items-center justify-center text-white shadow-lg shadow-[#6c5ce7]/20">
+              <Shield className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-white truncate">
+                Video Studio Admin
+              </div>
+              <div className="text-[10px] text-zinc-400 flex items-center gap-1">
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    isLocalAdmin ? "bg-amber-400" : "bg-emerald-400"
+                  }`}
+                />
+                <span>{isLocalAdmin ? "Local Admin Mode" : "Cloud Connected"}</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Primary Navigation */}
+          <div className="space-y-1">
+            <div className="px-2 text-[10px] font-semibold uppercase tracking-wider text-zinc-500 mb-1.5">
+              Workspace
+            </div>
+            {navItems.map(({ id, label, icon: Icon, badge }) => {
+              const active = activeSection === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  data-testid={`admin-nav-${id}`}
+                  onClick={() => setActiveSection(id)}
+                  className={`w-full px-2.5 py-2 rounded-xl text-xs font-medium flex items-center justify-between transition ${
+                    active
+                      ? "bg-[#6c5ce7]/20 text-white border border-[#6c5ce7]/45 shadow-sm"
+                      : "text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.04] border border-transparent"
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 truncate">
+                    <Icon
+                      className={`w-4 h-4 shrink-0 ${
+                        active ? "text-[#a29bfe]" : "text-zinc-500"
+                      }`}
+                    />
+                    <span className="truncate">{label}</span>
+                  </span>
+                  {badge !== null && (
+                    <span className="px-1.5 py-0.5 rounded-md bg-[#1d1d31] text-[10px] font-mono text-zinc-300">
+                      {badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Relevant Quick Links & External Tools with Icons */}
+          <div data-testid="admin-sidebar-links" className="space-y-1 pt-2 border-t border-[#202035]">
+            <div className="px-2 text-[10px] font-semibold uppercase tracking-wider text-zinc-500 mb-1.5">
+              Quick Links &amp; Tools
+            </div>
+            {resourceLinks.map(({ label, desc, icon: Icon, onClick, href }) =>
+              href ? (
+                <a
+                  key={label}
+                  href={href}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="group w-full px-2.5 py-2 rounded-xl text-xs text-zinc-300 hover:text-white hover:bg-white/[0.04] flex items-center justify-between gap-2 transition"
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <Icon className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                    <span className="min-w-0">
+                      <span className="block font-medium leading-tight truncate">{label}</span>
+                      <span className="block text-[10px] text-zinc-500 truncate">{desc}</span>
+                    </span>
+                  </span>
+                  <ExternalLink className="w-3 h-3 text-zinc-500 group-hover:text-zinc-300 shrink-0" />
+                </a>
+              ) : (
+                <button
+                  key={label}
+                  type="button"
+                  onClick={onClick ?? undefined}
+                  className="w-full px-2.5 py-2 rounded-xl text-left text-xs text-zinc-300 hover:text-white hover:bg-white/[0.04] flex items-center gap-2.5 transition"
+                >
+                  <Icon className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <span className="min-w-0">
+                    <span className="block font-medium leading-tight truncate">{label}</span>
+                    <span className="block text-[10px] text-zinc-500 truncate">{desc}</span>
+                  </span>
+                </button>
+              )
+            )}
+          </div>
+        </div>
+
+        {/* Bottom Profile Card */}
+        <div className="p-3 border-t border-[#23233a] bg-[#0e0e18] space-y-2.5">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-full bg-[#6c5ce7]/25 border border-[#6c5ce7]/50 text-[#a29bfe] font-bold text-xs flex items-center justify-center shrink-0">
+              {(userProfile.email?.[0] || "A").toUpperCase()}
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-[11px] font-semibold text-white truncate">
+                {userProfile.email}
+              </div>
+              <div className="text-[10px] font-mono text-amber-300">
+                ROLE: {userProfile.role.toUpperCase()}
+              </div>
+            </div>
+          </div>
           <button
             type="button"
             data-testid="admin-back-studio-btn"
             onClick={onNavigateStudio}
-            className="px-3 py-1.5 rounded-lg bg-[#1b1b2e] hover:bg-[#24243e] border border-[#2c2c48] text-xs font-medium text-zinc-200 flex items-center gap-1.5 transition"
+            className="w-full px-3 py-1.5 rounded-lg bg-[#1b1b2e] hover:bg-[#24243e] border border-[#2c2c48] text-xs font-medium text-zinc-200 flex items-center justify-center gap-1.5 transition"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
             <span>Back to Studio</span>
           </button>
+        </div>
+      </aside>
+
+      {/* Main Content Area */}
+      <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+        {/* Top Header */}
+        <header className="h-14 shrink-0 px-5 border-b border-[#23233a] bg-[#12121e] flex items-center justify-between gap-3">
+          <div>
+            <h1 className="text-sm font-bold text-white leading-tight flex items-center gap-2">
+              <span>
+                {activeSection === "dashboard"
+                  ? "Executive Dashboard & Platform Comparison"
+                  : activeSection === "users"
+                  ? "User Accounts & Storage Quotas"
+                  : activeSection === "media"
+                  ? "Media Assets & R2 Cleanup"
+                  : "Feature Flags & Server Capabilities"}
+              </span>
+            </h1>
+            <p className="text-[10px] text-zinc-400">
+              Supabase PostgreSQL • Cloudflare R2 Storage • Real-time Usage Analytics
+            </p>
+          </div>
+
           <div className="flex items-center gap-2">
-            <div className="w-7 h-7 rounded-lg bg-[#6c5ce7] flex items-center justify-center text-white">
-              <Shield className="w-4 h-4" />
-            </div>
-            <div>
-              <h1 className="text-sm font-bold text-white leading-tight">
-                Video Studio Admin (/admin)
-              </h1>
-              <p className="text-[10px] text-zinc-400">
-                Supabase PostgreSQL • Cloudflare R2 Storage • Free-Tier Feature Flags
-              </p>
-            </div>
+            <button
+              type="button"
+              onClick={() => void loadAdminData()}
+              disabled={loading}
+              className="px-3 py-1.5 rounded-lg bg-[#6c5ce7] hover:bg-[#5f4de0] text-xs font-semibold text-white flex items-center gap-1.5 transition disabled:opacity-50"
+            >
+              {loading ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="w-3.5 h-3.5" />
+              )}
+              <span>Refresh Data</span>
+            </button>
           </div>
-        </div>
+        </header>
 
-        <div className="flex items-center gap-2.5">
-          <span className="px-2.5 py-1 rounded-lg bg-[#1b1b2e] border border-[#2c2c48] text-[11px] font-mono text-[#a29bfe]">
-            {userProfile.email} (admin)
-          </span>
-          <button
-            type="button"
-            onClick={() => void loadAdminData()}
-            disabled={loading}
-            className="px-3 py-1.5 rounded-lg bg-[#6c5ce7] hover:bg-[#5f4de0] text-xs font-semibold text-white flex items-center gap-1.5 transition disabled:opacity-50"
-          >
-            {loading ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <RefreshCw className="w-3.5 h-3.5" />
-            )}
-            <span>Refresh</span>
-          </button>
-        </div>
-      </header>
+        {/* Scrollable Content */}
+        <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-5">
+          {/* 1. Overview KPI Cards */}
+          {showAll && (
+            <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+              <div className="rounded-2xl bg-[#141422] border border-[#25253d] p-4 space-y-1">
+                <div className="text-xs text-zinc-400 flex items-center justify-between">
+                  <span className="flex items-center gap-1.5">
+                    <Users className="w-4 h-4 text-[#a29bfe]" />
+                    <span>Total Users</span>
+                  </span>
+                  <span className="text-[10px] font-mono text-emerald-300">
+                    {activeUsersCount} active
+                  </span>
+                </div>
+                <div className="text-2xl font-bold text-white tabular-nums">
+                  {overview?.total_users ?? 0}
+                </div>
+                <div className="text-[10px] text-zinc-500">
+                  {adminUsersCount} admin • {standardUsersCount} standard
+                </div>
+              </div>
 
-      {/* Main Scrollable Content */}
-      <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-6 max-w-7xl w-full mx-auto">
-        {/* 1. Overview Cards */}
-        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-          <div className="rounded-2xl bg-[#141422] border border-[#25253d] p-4 space-y-1">
-            <div className="text-xs text-zinc-400 flex items-center gap-1.5">
-              <Users className="w-4 h-4 text-[#a29bfe]" />
-              <span>Total Users</span>
-            </div>
-            <div className="text-2xl font-bold text-white tabular-nums">
-              {overview?.total_users ?? 0}
-            </div>
-          </div>
+              <div className="rounded-2xl bg-[#141422] border border-[#25253d] p-4 space-y-1">
+                <div className="text-xs text-zinc-400 flex items-center justify-between">
+                  <span className="flex items-center gap-1.5">
+                    <FolderKanban className="w-4 h-4 text-sky-400" />
+                    <span>Total Projects</span>
+                  </span>
+                  <TrendingUp className="w-3.5 h-3.5 text-sky-400" />
+                </div>
+                <div className="text-2xl font-bold text-white tabular-nums">
+                  {overview?.total_projects ?? 0}
+                </div>
+                <div className="text-[10px] text-zinc-500">
+                  Timeline JSONB projects saved
+                </div>
+              </div>
 
-          <div className="rounded-2xl bg-[#141422] border border-[#25253d] p-4 space-y-1">
-            <div className="text-xs text-zinc-400 flex items-center gap-1.5">
-              <FolderKanban className="w-4 h-4 text-sky-400" />
-              <span>Total Projects</span>
-            </div>
-            <div className="text-2xl font-bold text-white tabular-nums">
-              {overview?.total_projects ?? 0}
-            </div>
-          </div>
+              <div className="rounded-2xl bg-[#141422] border border-[#25253d] p-4 space-y-2 sm:col-span-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-zinc-400 flex items-center gap-1.5">
+                    <HardDrive className="w-4 h-4 text-emerald-400" />
+                    <span>Total R2 Cloud Storage Used (out of 10 GB)</span>
+                  </span>
+                  <span className="font-mono text-emerald-300 font-semibold">
+                    {formatBytes(totalUsedBytes)} / 10.00 GB ({globalPct}%)
+                  </span>
+                </div>
+                <div className="h-2 rounded-full bg-[#212138] overflow-hidden">
+                  <div
+                    style={{ width: `${globalPct}%` }}
+                    className={`h-full rounded-full transition-all ${
+                      globalPct > 85
+                        ? "bg-rose-500"
+                        : "bg-gradient-to-r from-[#6c5ce7] to-emerald-400"
+                    }`}
+                  />
+                </div>
+                <div className="text-[11px] text-zinc-500">
+                  {overview?.total_assets ?? assets.length} tracked R2 media files •{" "}
+                  {orphanOrBannedAssetIds.size} banned/orphan files flagged
+                </div>
+              </div>
+            </section>
+          )}
 
-          <div className="rounded-2xl bg-[#141422] border border-[#25253d] p-4 space-y-2 sm:col-span-2">
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-zinc-400 flex items-center gap-1.5">
-                <HardDrive className="w-4 h-4 text-emerald-400" />
-                <span>Total R2 Cloud Storage Used (out of 10 GB)</span>
-              </span>
-              <span className="font-mono text-emerald-300 font-semibold">
-                {formatBytes(totalUsedBytes)} / 10.00 GB ({globalPct}%)
-              </span>
-            </div>
-            <div className="h-2 rounded-full bg-[#212138] overflow-hidden">
-              <div
-                style={{ width: `${globalPct}%` }}
-                className={`h-full rounded-full transition-all ${
-                  globalPct > 85 ? "bg-rose-500" : "bg-gradient-to-r from-[#6c5ce7] to-emerald-400"
-                }`}
-              />
-            </div>
-            <div className="text-[11px] text-zinc-500">
-              {overview?.total_assets ?? assets.length} tracked R2 media files •{" "}
-              {orphanOrBannedAssetIds.size} banned/orphan files flagged
-            </div>
-          </div>
-        </section>
+          {/* 2. Compare All Charts Suite */}
+          {showAll && (
+            <section
+              data-testid="admin-comparison-charts"
+              className="grid grid-cols-1 lg:grid-cols-3 gap-4"
+            >
+              {/* Chart A: Platform Comparison Grouped Vertical Bars */}
+              <div className="lg:col-span-2 rounded-2xl bg-[#141422] border border-[#25253d] p-4 flex flex-col justify-between space-y-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+                      <BarChart3 className="w-4 h-4 text-[#a29bfe]" />
+                      <span>Compare All Studio Metrics</span>
+                    </h2>
+                    <p className="text-[11px] text-zinc-400">
+                      Side-by-side comparison across users, projects, media objects, AI flags &amp; moderation
+                    </p>
+                  </div>
+                  <span className="px-2 py-0.5 rounded bg-[#1b1b2e] border border-[#2c2c48] text-[10px] font-mono text-zinc-300">
+                    Peak: {maxCompareVal}
+                  </span>
+                </div>
 
-        {/* 2. Feature Flags / Capabilities Toggles */}
-        <section
-          data-testid="admin-feature-flags"
-          className="rounded-2xl bg-[#141422] border border-[#25253d] p-4 space-y-3"
-        >
+                <div className="h-44 flex items-end justify-between gap-2.5 pt-4 px-2 border-b border-[#25253d]">
+                  {platformCompareMetrics.map((m) => {
+                    const heightPct =
+                      m.value > 0 ? Math.max(12, Math.round((m.value / maxCompareVal) * 100)) : 5;
+                    return (
+                      <div
+                        key={m.label}
+                        className="flex-1 flex flex-col items-center justify-end h-full gap-1.5 group"
+                      >
+                        <span className={`text-[11px] font-mono font-bold ${m.textColor}`}>
+                          {m.value}
+                        </span>
+                        <div className="w-full max-w-[44px] h-28 bg-[#1b1b2e] rounded-t-lg flex items-end overflow-hidden p-0.5">
+                          <div
+                            style={{ height: `${heightPct}%` }}
+                            className={`w-full rounded-t-md bg-gradient-to-t ${m.color} transition-all duration-300 group-hover:brightness-110`}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+                <div className="grid grid-cols-6 gap-2 text-center">
+                  {platformCompareMetrics.map((m) => (
+                    <div key={m.label} className="text-[10px] text-zinc-400 truncate">
+                      {m.label}
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Chart B: Storage & Media Type Distribution Donut + Per-User Quota Comparison */}
+              <div className="rounded-2xl bg-[#141422] border border-[#25253d] p-4 flex flex-col justify-between space-y-3">
+                <div>
+                  <h2 className="text-sm font-semibold text-white">
+                    Storage Breakdown Compare
+                  </h2>
+                  <p className="text-[11px] text-zinc-400">
+                    By media category &amp; user quota share
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-4">
+                  <svg viewBox="0 0 100 100" className="w-24 h-24 shrink-0 -rotate-90">
+                    <circle
+                      cx="50"
+                      cy="50"
+                      r={mediaBreakdown.radius}
+                      fill="none"
+                      stroke="#1f1f36"
+                      strokeWidth="12"
+                    />
+                    {mediaBreakdown.slices.map((s) => (
+                      <circle
+                        key={s.label}
+                        cx="50"
+                        cy="50"
+                        r={mediaBreakdown.radius}
+                        fill="none"
+                        stroke={s.color}
+                        strokeWidth="12"
+                        strokeDasharray={`${s.dash} ${mediaBreakdown.circumference}`}
+                        strokeDashoffset={-s.offset}
+                      />
+                    ))}
+                  </svg>
+                  <div className="flex-1 min-w-0 space-y-1.5">
+                    {mediaBreakdown.slices.map((s) => (
+                      <div key={s.label} className="flex items-center justify-between text-[11px]">
+                        <span className="flex items-center gap-1.5 text-zinc-300 truncate">
+                          <span
+                            style={{ backgroundColor: s.color }}
+                            className="w-2 h-2 rounded-full shrink-0"
+                          />
+                          <span className="truncate">{s.label}</span>
+                        </span>
+                        <span className="font-mono text-zinc-400 shrink-0">
+                          {formatBytes(s.bytes)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Top Users Quota Comparison */}
+                <div className="pt-2 border-t border-[#23233a] space-y-1.5">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                    User Storage vs Quota
+                  </div>
+                  {usersList.slice(0, 3).map((u) => {
+                    const pct =
+                      u.storage_limit_bytes > 0
+                        ? Math.min(
+                            100,
+                            Math.round((u.storage_used_bytes / u.storage_limit_bytes) * 100)
+                          )
+                        : 0;
+                    return (
+                      <div key={u.id} className="space-y-0.5 text-[10px]">
+                        <div className="flex justify-between text-zinc-300">
+                          <span className="truncate max-w-[140px]">{u.email}</span>
+                          <span className="font-mono text-zinc-400">
+                            {pct}% ({Math.round(u.storage_limit_bytes / (1024 * 1024))} MB)
+                          </span>
+                        </div>
+                        <div className="h-1.5 rounded-full bg-[#1f1f36] overflow-hidden">
+                          <div
+                            style={{ width: `${Math.max(3, pct)}%` }}
+                            className="h-full rounded-full bg-gradient-to-r from-[#6c5ce7] to-sky-400"
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* 3. Feature Flags / Capabilities Toggles */}
+          {(showAll || activeSection === "flags") && (
+            <section
+              data-testid="admin-feature-flags"
+              className="rounded-2xl bg-[#141422] border border-[#25253d] p-4 space-y-3"
+            >
           <div className="flex items-center justify-between">
             <div>
               <h2 className="text-sm font-semibold text-white">
@@ -441,9 +1010,11 @@ export const AdminPage: React.FC<AdminPageProps> = ({
             })}
           </div>
         </section>
+          )}
 
-        {/* 3. User Management Table */}
-        <section className="rounded-2xl bg-[#141422] border border-[#25253d] overflow-hidden">
+          {/* 4. User Management Table */}
+          {(showAll || activeSection === "users") && (
+            <section className="rounded-2xl bg-[#141422] border border-[#25253d] overflow-hidden">
           <div className="px-4 py-3 border-b border-[#25253d] flex items-center justify-between gap-3 flex-wrap">
             <h2 className="text-sm font-semibold text-white">
               User Management ({filteredUsers.length})
@@ -585,9 +1156,11 @@ export const AdminPage: React.FC<AdminPageProps> = ({
             </table>
           </div>
         </section>
+          )}
 
-        {/* 4. Media & Orphan File Cleanup */}
-        <section className="rounded-2xl bg-[#141422] border border-[#25253d] overflow-hidden">
+          {/* 5. Media & Orphan File Cleanup */}
+          {(showAll || activeSection === "media") && (
+            <section className="rounded-2xl bg-[#141422] border border-[#25253d] overflow-hidden">
           <div className="px-4 py-3 border-b border-[#25253d] flex items-center justify-between gap-3 flex-wrap">
             <div className="flex items-center gap-2 flex-wrap">
               <h2 className="text-sm font-semibold text-white">
@@ -701,6 +1274,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
             </table>
           </div>
         </section>
+          )}
+        </div>
       </div>
     </div>
   );

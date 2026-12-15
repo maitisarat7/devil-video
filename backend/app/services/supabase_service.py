@@ -6,7 +6,12 @@ from typing import Any, Optional
 
 import httpx
 
-from app.config import DEFAULT_STORAGE_LIMIT_BYTES, get_supabase_settings
+from app.config import (
+    DEFAULT_STORAGE_LIMIT_BYTES,
+    allow_first_admin_claim,
+    get_admin_emails,
+    get_supabase_settings,
+)
 from app.models import MediaAssetRecord, Project, ProjectSummary, UserProfile
 
 
@@ -38,13 +43,24 @@ def get_or_create_profile(user_id: str, email: str) -> UserProfile:
         if rows:
             return UserProfile.model_validate(rows[0])
 
+        initial_role = "user"
+        if email and email.strip().lower() in get_admin_emails():
+            initial_role = "admin"
+        elif allow_first_admin_claim():
+            try:
+                existing_admins = [u for u in list_profiles() if u.role == "admin"]
+                if len(existing_admins) == 0:
+                    initial_role = "admin"
+            except Exception:
+                pass
+
         create_resp = client.post(
             _rest_url("profiles"),
             headers=_rest_headers(),
             json={
                 "id": user_id,
                 "email": email,
-                "role": "user",
+                "role": initial_role,
                 "storage_used_bytes": 0,
                 "storage_limit_bytes": DEFAULT_STORAGE_LIMIT_BYTES,
                 "is_banned": False,

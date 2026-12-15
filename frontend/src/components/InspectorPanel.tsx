@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import {
   AlignCenter,
   AlignLeft,
@@ -16,7 +16,6 @@ import {
   EyeOff,
   FileUp,
   Film,
-  Image as ImageIcon,
   Italic,
   Languages,
   Layers,
@@ -63,7 +62,6 @@ import {
   type TextHeadingPreset,
   type VideoEffectPreset,
 } from "../data/catalog";
-import { PanelSkeleton } from "./PanelSkeleton";
 import type {
   BengaliFontInfo,
   BrandWatermarkConfig,
@@ -88,7 +86,9 @@ import type {
 } from "../types/studio";
 import {
   LOCAL_MUSIC_PRESETS,
+  POPULAR_SFX_PRESETS,
   synthesizeLocalMusicBlobUrl,
+  synthesizeSfxBlobUrl,
   type LocalMusicPreset,
 } from "../utils/musicSynth";
 import { buildSrtContent, formatTimecode } from "../utils/time";
@@ -263,7 +263,6 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   selectedEffectId = null,
   onSelectEffectPreset,
 }) => {
-  const [panelLoading, setPanelLoading] = useState(true);
   const [mediaSearch, setMediaSearch] = useState("");
   const [language, setLanguage] = useState<CaptionLanguage>(
     project.language || "auto"
@@ -309,7 +308,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const [overlayBg, setOverlayBg] = useState("#0075FF");
   const [overlayTextColor, setOverlayTextColor] = useState("#FFFFFF");
 
-  // Music State
+  // Media & Music State
+  const [mediaCategory, setMediaCategory] = useState<
+    "all" | "video" | "photo" | "music" | "sfx"
+  >("all");
   const [pixabayQuery, setPixabayQuery] = useState("cinematic background");
 
   // Transitions Target
@@ -319,12 +321,6 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const uploadInputRef = useRef<HTMLInputElement>(null);
   const overlayImgInputRef = useRef<HTMLInputElement>(null);
   const musicInputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    setPanelLoading(true);
-    const t = window.setTimeout(() => setPanelLoading(false), 160);
-    return () => window.clearTimeout(t);
-  }, [activeTab]);
 
   const mergedFonts = useMemo(() => {
     const systemMap = new Map(availableFonts.map((f) => [f.family, f]));
@@ -349,6 +345,44 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     () => VOICE_CATALOG.find((v) => v.id === selectedVoiceId) ?? VOICE_CATALOG[0],
     [selectedVoiceId]
   );
+
+  const currentElementsSubTab =
+    activeTab === "overlays" ? "overlays" : elementsSubTab;
+
+  const filteredEffectPresets = useMemo(() => {
+    const q = effectsSearch.trim().toLowerCase();
+    return VIDEO_EFFECT_PRESETS.filter((fx) => {
+      if (effectsSubTab === "filters" && fx.tab !== "filters" && fx.id !== "blur" && fx.id !== "dreamy") {
+        return false;
+      }
+      if (effectsCategory !== "All" && !fx.categories.includes(effectsCategory)) {
+        return false;
+      }
+      if (q && !fx.name.toLowerCase().includes(q) && !fx.description.toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+  }, [effectsCategory, effectsSearch, effectsSubTab]);
+
+  const filteredElementPresets = useMemo(() => {
+    const q = elementsSearch.trim().toLowerCase();
+    return ELEMENT_LIBRARY_PRESETS.filter((preset) => {
+      if (currentElementsSubTab === "stickers" && preset.tab !== "stickers" && preset.id !== "bell_icon" && preset.id !== "like_badge" && preset.id !== "neon_heart" && preset.id !== "subscribe_btn") {
+        return false;
+      }
+      if (currentElementsSubTab === "elements" && preset.tab !== "elements") {
+        return false;
+      }
+      if (elementsCategory !== "All" && !preset.categories.includes(elementsCategory)) {
+        return false;
+      }
+      if (q && !preset.name.toLowerCase().includes(q) && !preset.defaultText.toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+  }, [currentElementsSubTab, elementsCategory, elementsSearch]);
 
   if (!isOpen) {
     return (
@@ -567,44 +601,6 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
   const isElementsFamily = activeTab === "elements" || activeTab === "overlays";
   const isEffectsFamily = activeTab === "effects";
-  const currentElementsSubTab =
-    activeTab === "overlays" ? "overlays" : elementsSubTab;
-
-  const filteredEffectPresets = useMemo(() => {
-    const q = effectsSearch.trim().toLowerCase();
-    return VIDEO_EFFECT_PRESETS.filter((fx) => {
-      if (effectsSubTab === "filters" && fx.tab !== "filters" && fx.id !== "blur" && fx.id !== "dreamy") {
-        return false;
-      }
-      if (effectsCategory !== "All" && !fx.categories.includes(effectsCategory)) {
-        return false;
-      }
-      if (q && !fx.name.toLowerCase().includes(q) && !fx.description.toLowerCase().includes(q)) {
-        return false;
-      }
-      return true;
-    });
-  }, [effectsCategory, effectsSearch, effectsSubTab]);
-
-  const filteredElementPresets = useMemo(() => {
-    const q = elementsSearch.trim().toLowerCase();
-    return ELEMENT_LIBRARY_PRESETS.filter((preset) => {
-      if (currentElementsSubTab === "stickers" && preset.tab !== "stickers" && preset.id !== "bell_icon" && preset.id !== "like_badge" && preset.id !== "neon_heart" && preset.id !== "subscribe_btn") {
-        return false;
-      }
-      if (currentElementsSubTab === "elements" && preset.tab !== "elements") {
-        return false;
-      }
-      if (elementsCategory !== "All" && !preset.categories.includes(elementsCategory)) {
-        return false;
-      }
-      if (q && !preset.name.toLowerCase().includes(q) && !preset.defaultText.toLowerCase().includes(q)) {
-        return false;
-      }
-      return true;
-    });
-  }, [currentElementsSubTab, elementsCategory, elementsSearch]);
-
   const handleAddElementPreset = (preset: ElementLibraryPreset) => {
     const start = Number(currentTime.toFixed(2));
     const end = Number(Math.min(maxDur, Math.max(start + 5.0, start + 1.0)).toFixed(2));
@@ -964,27 +960,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         </div>
       )}
 
-      {/* Body (shows Skeleton Loader outside Canvas & Timeline during loads/tab transitions) */}
+      {/* Body (renders directly without skeleton loader animations) */}
       <div className="flex-1 min-h-0 overflow-y-auto">
-        {panelLoading ||
-        isBusy === "load" ||
-        isBusy === "upload" ||
-        isBusy === "demo" ||
-        isBusy === "transcribe" ||
-        isBusy === "voice" ? (
-          <PanelSkeleton
-            variant={
-              activeTab === "uploads" ||
-              activeTab === "effects" ||
-              activeTab === "elements" ||
-              activeTab === "transitions"
-                ? "grid"
-                : "list"
-            }
-            columns={activeTab === "uploads" ? 2 : 3}
-          />
-        ) : (
-          <>
         {/* ==================== EFFECTS & FILTERS GALLERY ==================== */}
         {activeTab === "effects" && (
           <div data-testid="left-effects-panel" className="p-3.5 space-y-3">
@@ -2653,7 +2630,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                             : { outro_transition: tx.xfade }),
                         });
                       }
-                      onPreviewTransition(tx.xfade);
+                      onPreviewTransition(tx.xfade === "none" ? "" : tx.xfade);
                     }}
                     className={`p-2.5 rounded-xl border text-left transition ${
                       isSelected
@@ -3153,6 +3130,76 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               ))}
             </div>
 
+            {/* Popular Sound Effects (Real WAV Audio) */}
+            <div className="space-y-2 pt-2 border-t border-white/[0.06]">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+                Popular Sound Effects (SFX)
+              </div>
+              <div className="grid grid-cols-1 gap-1.5">
+                {POPULAR_SFX_PRESETS.map((sfx) => {
+                  const sfxKey = `sfx_${sfx.id}`;
+                  const isPlayingSfx = playingAudioId === sfxKey;
+                  return (
+                    <div
+                      key={sfx.id}
+                      data-testid={`audio-sfx-card-${sfx.id}`}
+                      className="rounded-xl bg-[#1c1f26] border border-white/[0.06] p-2 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-white truncate">
+                          {sfx.name}
+                        </div>
+                        <div className="text-[10px] text-zinc-400">
+                          {sfx.tag} • {sfx.duration.toFixed(1)}s
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handlePlayAudioUrl(sfxKey, synthesizeSfxBlobUrl(sfx))
+                          }
+                          className={`px-2 py-1 rounded-lg flex items-center gap-1 text-[10px] transition ${
+                            isPlayingSfx
+                              ? "bg-amber-500/25 border border-amber-400/40 text-amber-200"
+                              : "bg-[#111317] hover:bg-amber-500/20 text-amber-300"
+                          }`}
+                          title={isPlayingSfx ? "Stop SFX" : "Preview Sound Effect"}
+                        >
+                          {isPlayingSfx ? (
+                            <Volume2 className="w-3 h-3" />
+                          ) : (
+                            <Play className="w-3 h-3" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onChangeMusicTracks([
+                              ...project.music_tracks,
+                              {
+                                id: `mus-${Date.now()}`,
+                                title: `${sfx.name}.wav`,
+                                source: "sfx",
+                                filename: "",
+                                audioUrl: synthesizeSfxBlobUrl(sfx),
+                                start: Number(currentTime.toFixed(2)),
+                                duration: sfx.duration,
+                                volume: 0.85,
+                              },
+                            ])
+                          }
+                          className="px-2 py-1 rounded-lg bg-[#6c5ce7] hover:bg-[#7c6cf0] text-[10px] font-semibold text-white"
+                        >
+                          + SFX
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
             {project.music_tracks.length > 0 && (
               <div className="space-y-1.5">
                 <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
@@ -3633,19 +3680,59 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 data-testid="media-search-input"
                 value={mediaSearch}
                 onChange={(e) => setMediaSearch(e.target.value)}
-                placeholder="Search media..."
+                placeholder="Search videos, photos, audio, SFX..."
                 className="w-full bg-transparent text-xs text-zinc-200 placeholder:text-zinc-500 outline-none"
               />
             </div>
 
-            {/* 2-Column Media Asset Grid (Videos, Images, Audio only — no blank timeline slides) */}
+            {/* Real Content Category Filter Pills */}
+            <div data-testid="media-category-tabs" className="flex flex-wrap gap-1 text-[10px]">
+              {(
+                [
+                  { id: "all", label: "All" },
+                  { id: "video", label: "Videos" },
+                  { id: "photo", label: "Photos" },
+                  { id: "music", label: "2m Audio" },
+                  { id: "sfx", label: "Sound FX" },
+                ] as const
+              ).map((cat) => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  data-testid={`media-cat-${cat.id}`}
+                  onClick={() => setMediaCategory(cat.id)}
+                  className={`px-2 py-1 rounded-md border transition font-medium ${
+                    mediaCategory === cat.id
+                      ? "bg-[#6c5ce7]/25 border-[#6c5ce7] text-white"
+                      : "bg-[#1a1a2c] border-white/[0.06] text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  {cat.label}
+                </button>
+              ))}
+            </div>
+
+            {/* 2-Column Real Media Asset Grid (Videos, Photos, 2-min Audio & Popular SFX) */}
             <div data-testid="media-library-grid" className="grid grid-cols-2 gap-2">
               {mediaLibrary
-                .filter((m) =>
-                  !mediaSearch.trim()
-                    ? true
-                    : m.name.toLowerCase().includes(mediaSearch.toLowerCase())
-                )
+                .filter((m) => {
+                  if (mediaCategory !== "all") {
+                    const cat =
+                      m.category ||
+                      (m.kind === "image"
+                        ? "photo"
+                        : m.kind === "audio"
+                        ? m.duration <= 4
+                          ? "sfx"
+                          : "music"
+                        : "video");
+                    if (cat !== mediaCategory) return false;
+                  }
+                  if (mediaSearch.trim()) {
+                    return m.name.toLowerCase().includes(mediaSearch.toLowerCase());
+                  }
+                  return true;
+                })
                 .map((item) => {
                   const isUsedOnTimeline =
                     item.kind === "video"
@@ -3658,57 +3745,87 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       : item.kind === "audio"
                       ? project.music_tracks.some((t) => t.title === item.name)
                       : project.overlays.some((o) => o.label === item.name);
+                  const previewThumb = item.thumbnailUrl || (item.kind === "image" ? item.url : undefined);
 
                   return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      data-testid={`media-card-${item.id}`}
-                      onClick={() => onAddLibraryMediaToTimeline?.(item)}
-                      className="group text-left space-y-1"
-                    >
-                      <div
-                        style={{ backgroundColor: item.bg_color || "#1c1f35" }}
-                        className={`relative h-16 rounded-lg overflow-hidden border bg-gradient-to-br ${
-                          item.gradient || "from-[#2a2750] via-[#1c233a] to-[#111322]"
-                        } flex items-center justify-center transition ${
-                          isUsedOnTimeline
-                            ? "border-[#6c5ce7] ring-1 ring-[#6c5ce7]/50"
-                            : "border-[#2c2c48] group-hover:border-[#6c5ce7]"
-                        }`}
-                      >
-                        {item.kind === "image" && item.url ? (
-                          <img
-                            src={item.url}
-                            alt={item.name}
-                            className="w-full h-full object-cover"
-                          />
-                        ) : item.kind === "audio" ? (
-                          <Music className="w-5 h-5 text-[#a29bfe]" />
-                        ) : item.kind === "image" ? (
-                          <ImageIcon className="w-5 h-5 text-pink-300" />
-                        ) : (
-                          <Film className="w-5 h-5 text-white/80" />
-                        )}
+                    <div key={item.id} className="group text-left space-y-1">
+                      <div className="relative">
+                        <button
+                          type="button"
+                          data-testid={`media-card-${item.id}`}
+                          onClick={() => onAddLibraryMediaToTimeline?.(item)}
+                          className="w-full text-left"
+                        >
+                          <div
+                            style={{ backgroundColor: item.bg_color || "#1c1f35" }}
+                            className={`relative h-16 rounded-lg overflow-hidden border bg-gradient-to-br ${
+                              item.gradient || "from-[#2a2750] via-[#1c233a] to-[#111322]"
+                            } flex items-center justify-center transition ${
+                              isUsedOnTimeline
+                                ? "border-[#6c5ce7] ring-1 ring-[#6c5ce7]/50"
+                                : "border-[#2c2c48] group-hover:border-[#6c5ce7]"
+                            }`}
+                          >
+                            {previewThumb ? (
+                              <img
+                                src={previewThumb}
+                                alt={item.name}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : item.kind === "audio" ? (
+                              <div className="flex flex-col items-center gap-0.5">
+                                <Music className="w-4 h-4 text-[#a29bfe]" />
+                                <span className="text-[9px] font-mono text-zinc-300">
+                                  {item.category === "sfx" ? "SFX" : "AUDIO"}
+                                </span>
+                              </div>
+                            ) : (
+                              <Film className="w-5 h-5 text-white/80" />
+                            )}
 
-                        {item.kind === "video" && (
-                          <span className="absolute bottom-1 left-1 text-white/80">
-                            <Film className="w-3 h-3" />
-                          </span>
+                            {item.kind === "video" && (
+                              <span className="absolute bottom-1 left-1 px-1 py-0.2 rounded bg-black/70 text-[8px] font-semibold text-sky-300 flex items-center gap-0.5">
+                                <Film className="w-2.5 h-2.5" />
+                                HD
+                              </span>
+                            )}
+                            {isUsedOnTimeline && (
+                              <span className="absolute top-1 right-1 w-4 h-4 rounded bg-[#6c5ce7] text-white text-[9px] flex items-center justify-center font-bold shadow">
+                                ✓
+                              </span>
+                            )}
+                            <span className="absolute bottom-1 right-1 px-1 rounded bg-black/75 text-[9px] font-mono text-zinc-200">
+                              {formatTimecode(item.duration, false)}
+                            </span>
+                          </div>
+                        </button>
+                        {item.kind === "audio" && item.url && (
+                          <button
+                            type="button"
+                            data-testid={`media-preview-${item.id}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handlePlayAudioUrl(`lib_aud_${item.id}`, item.url!);
+                            }}
+                            title="Preview Audio / SFX"
+                            className={`absolute top-1 left-1 w-5 h-5 rounded-md flex items-center justify-center transition shadow ${
+                              playingAudioId === `lib_aud_${item.id}`
+                                ? "bg-emerald-500 text-white"
+                                : "bg-black/70 hover:bg-[#6c5ce7] text-zinc-200"
+                            }`}
+                          >
+                            {playingAudioId === `lib_aud_${item.id}` ? (
+                              <Volume2 className="w-3 h-3" />
+                            ) : (
+                              <Play className="w-3 h-3" />
+                            )}
+                          </button>
                         )}
-                        {isUsedOnTimeline && (
-                          <span className="absolute top-1 right-1 w-4 h-4 rounded bg-[#6c5ce7] text-white text-[9px] flex items-center justify-center font-bold shadow">
-                            ✓
-                          </span>
-                        )}
-                        <span className="absolute bottom-1 right-1 px-1 rounded bg-black/75 text-[9px] font-mono text-zinc-200">
-                          {formatTimecode(item.duration, false)}
-                        </span>
                       </div>
                       <div className="text-[10px] text-zinc-300 group-hover:text-white truncate">
                         {item.name}
                       </div>
-                    </button>
+                    </div>
                   );
                 })}
 
@@ -3910,8 +4027,6 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               />
             </label>
           </div>
-        )}
-          </>
         )}
       </div>
     </aside>

@@ -61,6 +61,7 @@ interface BottomTimelineProps {
   overlays: OverlayItem[];
   transition: TransitionConfig;
   videoEffect?: VideoEffectConfig | null;
+  subtitleAnimation?: string;
   selectedItem: SelectedTimelineItem | null;
   silenceRemoved: boolean;
   hasClipboard?: boolean;
@@ -153,6 +154,7 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
   overlays,
   transition,
   videoEffect = null,
+  subtitleAnimation = "none",
   selectedItem,
   silenceRemoved,
   hasClipboard = false,
@@ -840,6 +842,11 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
                   const widthPct = Math.max(2.5, (len / timelineSpan) * 100);
                   const isSel =
                     selectedItem?.kind === item.kind && selectedItem?.id === item.id;
+                  const srcAnim =
+                    item.kind === "element"
+                      ? elements.find((e) => e.id === item.id)?.animation
+                      : overlays.find((o) => o.id === item.id)?.animation;
+                  const hasItemAnim = Boolean(srcAnim && srcAnim !== "none");
                   return (
                     <div
                       key={`${item.kind}-${item.id}`}
@@ -869,8 +876,14 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
                         top: `${lane * 22 + 4}px`,
                         height: "19px",
                       }}
-                      title={`${item.label} (${formatTimecode(item.start)} → ${formatTimecode(item.end)}) • Drag bar to move, drag side edges to set Start/Stop`}
+                      title={`${item.label} (${formatTimecode(item.start)} → ${formatTimecode(item.end)})${
+                        hasItemAnim ? ` • Animated: ${srcAnim}` : ""
+                      } • Drag bar to move, drag side edges to set Start/Stop`}
                       className={`group absolute rounded-md px-2 text-[9px] text-white flex items-center gap-1 truncate cursor-grab active:cursor-grabbing z-10 border ${
+                        hasItemAnim
+                          ? "shadow-[0_0_12px_rgba(167,139,250,0.85)] ring-1 ring-amber-300/70"
+                          : ""
+                      } ${
                         item.kind === "element"
                           ? isSel
                             ? "bg-amber-500 border-white"
@@ -906,6 +919,12 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
                         <Layers className="w-2.5 h-2.5 shrink-0 ml-0.5" />
                       )}
                       <span className="truncate">{item.label}</span>
+                      {hasItemAnim && (
+                        <Sparkles
+                          data-testid={`addon-anim-shadow-${item.id}`}
+                          className="w-2.5 h-2.5 text-amber-200 shrink-0 drop-shadow-[0_0_6px_rgba(251,191,36,0.9)]"
+                        />
+                      )}
                       <div
                         data-testid={`addon-right-${item.id}`}
                         onPointerDown={(e) => {
@@ -942,6 +961,11 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
                       nextClip?.transition && nextClip.transition !== "none"
                         ? nextClip.transition
                         : null;
+                    const hasClipAnim = Boolean(
+                      (clip.transition && clip.transition !== "none") ||
+                        (idx === 0 && transition.intro_transition !== "none") ||
+                        (videoEffect && videoEffect.effect_id !== "none")
+                    );
 
                     return (
                       <React.Fragment key={clip.id}>
@@ -964,11 +988,21 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
                             left: `calc(${clipLeft} + ${leftGap}px)`,
                             width: `calc(${clipW} - ${leftGap + rightGap}px)`,
                           }}
-                          title={`${clip.label} (${clip.duration.toFixed(1)}s) — Drag left/right edges to trim clip`}
+                          title={`${clip.label} (${clip.duration.toFixed(1)}s)${
+                            hasClipAnim ? " • Animated / Transition / FX active" : ""
+                          } — Drag left/right edges to trim clip`}
                           className={`group/clip absolute inset-y-0 rounded-xl px-3 py-1.5 flex flex-col justify-between overflow-hidden cursor-pointer transition ${
                             isSel
-                              ? "bg-white text-zinc-900 ring-2 ring-[#a855f7] border border-white shadow-md"
-                              : "bg-[#f4f4f6] text-zinc-900 border border-white/70 hover:ring-2 hover:ring-[#a855f7]/70"
+                              ? `bg-white text-zinc-900 ring-2 ring-[#a855f7] border border-white ${
+                                  hasClipAnim
+                                    ? "shadow-[0_0_18px_rgba(168,85,247,0.75)]"
+                                    : "shadow-md"
+                                }`
+                              : `bg-[#f4f4f6] text-zinc-900 border border-white/70 hover:ring-2 hover:ring-[#a855f7]/70 ${
+                                  hasClipAnim
+                                    ? "shadow-[0_0_16px_rgba(168,85,247,0.6)] ring-1 ring-[#a855f7]/60"
+                                    : ""
+                                }`
                           }`}
                         >
                           <div
@@ -989,8 +1023,17 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
                             <Film className="w-3 h-3 text-[#7c3aed] shrink-0" />
                             <span className="truncate">{clip.label}</span>
                           </div>
-                          <div className="text-[11px] font-semibold text-zinc-900 tabular-nums pointer-events-none">
-                            {clip.duration.toFixed(1)}s
+                          <div className="text-[11px] font-semibold text-zinc-900 tabular-nums pointer-events-none flex items-center justify-between gap-1">
+                            <span>{clip.duration.toFixed(1)}s</span>
+                            {hasClipAnim && (
+                              <span
+                                data-testid={`clip-anim-shadow-${idx}`}
+                                className="px-1 py-0.2 rounded bg-purple-600/15 text-purple-700 text-[9px] font-semibold inline-flex items-center gap-0.5 shadow-[0_0_8px_rgba(168,85,247,0.45)]"
+                              >
+                                <Sparkles className="w-2.5 h-2.5" />
+                                FX
+                              </span>
+                            )}
                           </div>
                           <div
                             data-testid={`clip-trim-right-${idx}`}
@@ -1166,6 +1209,8 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
                   const isActive = currentTime >= cap.start && currentTime <= cap.end;
                   const isSelected =
                     selectedItem?.kind === "caption" && selectedItem?.id === cap.id;
+                  const capAnim = subtitleAnimation;
+                  const hasCapAnim = Boolean(capAnim && capAnim !== "none");
 
                   return (
                     <div
@@ -1198,8 +1243,14 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
                         top: `${lane * 24 + 3}px`,
                         height: "20px",
                       }}
-                      title={`Click to edit caption & animation on right (${formatTimecode(cap.start)} → ${formatTimecode(cap.end)})`}
+                      title={`Click to edit caption & animation on right (${formatTimecode(cap.start)} → ${formatTimecode(cap.end)})${
+                        hasCapAnim ? ` • Animated: ${capAnim}` : ""
+                      }`}
                       className={`group absolute rounded-md px-2 text-[10px] flex items-center gap-1 truncate text-left transition border cursor-grab active:cursor-grabbing z-10 ${
+                        hasCapAnim
+                          ? "shadow-[0_0_12px_rgba(192,132,252,0.78)] ring-1 ring-fuchsia-300/60"
+                          : ""
+                      } ${
                         isSelected
                           ? "bg-[#7c3aed] border-white text-white font-semibold shadow-md"
                           : isActive
@@ -1207,6 +1258,12 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
                           : "bg-[#5b4cd4]/90 hover:bg-[#6c5ce7] border-[#8b5cf6]/40 text-indigo-50"
                       }`}
                     >
+                      {hasCapAnim && (
+                        <Sparkles
+                          data-testid={`caption-anim-shadow-${cap.id}`}
+                          className="w-2.5 h-2.5 text-amber-200 shrink-0 drop-shadow-[0_0_5px_rgba(251,191,36,0.9)]"
+                        />
+                      )}
                       <div
                         onPointerDown={(e) => {
                           e.stopPropagation();

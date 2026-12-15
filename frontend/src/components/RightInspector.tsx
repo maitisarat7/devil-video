@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import {
   AlignCenter,
   AlignLeft,
@@ -60,7 +60,6 @@ import type {
   VideoEffectConfig,
   VoiceoverTrackItem,
 } from "../types/studio";
-import { PanelSkeleton } from "./PanelSkeleton";
 import { buildSrtContent, formatTimecode } from "../utils/time";
 import { previewVoiceWithVariety, stopVoicePreview } from "../utils/voicePreview";
 import type { SelectedTimelineItem } from "./BottomTimeline";
@@ -166,7 +165,6 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   onExportMp4,
   onDownloadExport,
 }) => {
-  const [inspectorLoading, setInspectorLoading] = useState(true);
   const [exportFormat, setExportFormat] = useState<"MP4" | "WebM">("MP4");
   const [fps, setFps] = useState("30 fps");
   const [quality, setQuality] = useState("High");
@@ -197,12 +195,6 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   const [effectApplyTo, setEffectApplyTo] = useState<VideoEffectConfig["apply_to"]>(
     project.video_effect?.apply_to ?? "in"
   );
-
-  useEffect(() => {
-    setInspectorLoading(true);
-    const t = window.setTimeout(() => setInspectorLoading(false), 140);
-    return () => window.clearTimeout(t);
-  }, [activeTab, selectedItem?.id, selectedCutIndex, selectedEffectPreset?.id]);
 
   const [playingId, setPlayingId] = useState<string | null>(null);
   const audioPreviewRef = useRef<HTMLAudioElement | null>(null);
@@ -310,22 +302,6 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
     a.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
-
-  if (inspectorLoading || isBusy === "load" || isBusy === "demo") {
-    return (
-      <aside
-        data-testid="right-inspector"
-        className="w-[272px] lg:w-[292px] shrink-0 border-l border-[#25253d] bg-[#141422] flex flex-col min-h-0 select-none"
-      >
-        <div className="h-10 shrink-0 px-3 border-b border-[#25253d] flex items-center">
-          <div className="h-3 w-28 rounded dv-skeleton" />
-        </div>
-        <div className="flex-1 min-h-0 overflow-y-auto">
-          <PanelSkeleton variant="inspector" />
-        </div>
-      </aside>
-    );
-  }
 
   // Effect Settings view (triggered from Effects library or ★ Effect timeline badge)
   if (activeTab === "effect") {
@@ -734,7 +710,10 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
           <div className="flex items-center justify-between gap-2 text-[10px]">
             <span className="text-zinc-500">
-              {backendOnline && project.active_filename && capabilities?.ffmpeg
+              {backendOnline &&
+              project.active_filename &&
+              capabilities?.ffmpeg &&
+              capabilities?.feature_flags?.free_user_server_export_enabled !== false
                 ? "FFmpeg H.264 MP4"
                 : "Browser Canvas Export"}
             </span>
@@ -1635,7 +1614,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                       ...project.transition,
                       intro_transition: tx.xfade,
                     });
-                    onPreviewTransition(tx.xfade);
+                    onPreviewTransition(tx.xfade === "none" ? "" : tx.xfade);
                   }}
                   className={`py-1 px-2 rounded text-[10px] truncate border ${
                     project.transition.intro_transition === tx.xfade
@@ -1827,17 +1806,112 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
         <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-3.5 text-xs">
           {elementSubTab === "settings" && selectedOverlay && (
             <>
-              {/* Text */}
-              <div className="space-y-1.5">
-                <div className="text-[11px] font-medium text-zinc-300">Text</div>
-                <input
-                  data-testid="element-text-input"
-                  value={selectedOverlay.label}
-                  onChange={(e) => updateOverlay({ label: e.target.value })}
-                  placeholder="Enter element text..."
-                  className="w-full bg-[#1a1a2e] border border-[#2c2c48] focus:border-[#6c5ce7] rounded-lg px-2.5 py-2 text-xs text-white outline-none transition"
-                />
-              </div>
+              {selectedOverlay.kind === "image" ? (
+                <>
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-medium text-zinc-300">Image Label</div>
+                    <input
+                      data-testid="element-text-input"
+                      value={selectedOverlay.label}
+                      onChange={(e) => updateOverlay({ label: e.target.value })}
+                      placeholder="Image overlay label..."
+                      className="w-full bg-[#1a1a2e] border border-[#2c2c48] focus:border-[#6c5ce7] rounded-lg px-2.5 py-2 text-xs text-white outline-none transition"
+                    />
+                  </div>
+
+                  <div className="space-y-2 rounded-lg bg-[#1a1a2e] border border-[#2c2c48] p-2.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-medium text-zinc-300">Overlay Size</span>
+                      <span className="font-mono text-sky-300">
+                        {Math.round(selectedOverlay.width)}%
+                      </span>
+                    </div>
+                    <input
+                      data-testid="overlay-width-slider"
+                      type="range"
+                      min={6}
+                      max={100}
+                      step={1}
+                      value={selectedOverlay.width}
+                      onChange={(e) =>
+                        updateOverlay({
+                          is_background: false,
+                          fit_mode: "contain",
+                          width: Number(e.target.value),
+                        })
+                      }
+                      className="w-full accent-[#6c5ce7] h-1"
+                    />
+                    <div className="grid grid-cols-2 gap-1.5 pt-1">
+                      <button
+                        type="button"
+                        data-testid="inspector-fit-full-btn"
+                        onClick={() =>
+                          updateOverlay({
+                            is_background: false,
+                            fit_mode: "contain",
+                            x: 50,
+                            y: 50,
+                            width: 100,
+                            rotation: 0,
+                          })
+                        }
+                        className="px-2 py-1.5 rounded bg-[#23233d] hover:bg-[#2f2f52] text-[10px] font-medium text-emerald-300 border border-emerald-500/30"
+                      >
+                        Fit 100% Width
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="inspector-set-bg-btn"
+                        onClick={() => {
+                          const nextBg = !selectedOverlay.is_background;
+                          onChangeOverlays(
+                            project.overlays.map((ov) => {
+                              if (ov.id === selectedOverlay.id) {
+                                return {
+                                  ...ov,
+                                  is_background: nextBg,
+                                  fit_mode: nextBg ? "cover" : "contain",
+                                  x: 50,
+                                  y: 50,
+                                  rotation: 0,
+                                  width: nextBg ? 100 : Math.min(80, Math.max(30, ov.width || 45)),
+                                };
+                              }
+                              if (nextBg && ov.kind === "image" && ov.is_background) {
+                                return { ...ov, is_background: false, fit_mode: "contain" };
+                              }
+                              return ov;
+                            })
+                          );
+                        }}
+                        className={`px-2 py-1.5 rounded text-[10px] font-medium border ${
+                          selectedOverlay.is_background
+                            ? "bg-amber-500/20 text-amber-200 border-amber-400/50 hover:bg-amber-500/30"
+                            : "bg-[#6c5ce7]/25 text-white border-[#6c5ce7]/50 hover:bg-[#6c5ce7]/40"
+                        }`}
+                      >
+                        {selectedOverlay.is_background ? "Detach BG" : "Cover Canvas BG"}
+                      </button>
+                    </div>
+                    <p className="text-[10px] text-zinc-500 leading-snug">
+                      Aspect ratio is always preserved — images never stretch.
+                    </p>
+                  </div>
+                </>
+              ) : (
+                <>
+                  {/* Text */}
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-medium text-zinc-300">Text</div>
+                    <input
+                      data-testid="element-text-input"
+                      value={selectedOverlay.label}
+                      onChange={(e) => updateOverlay({ label: e.target.value })}
+                      placeholder="Enter element text..."
+                      className="w-full bg-[#1a1a2e] border border-[#2c2c48] focus:border-[#6c5ce7] rounded-lg px-2.5 py-2 text-xs text-white outline-none transition"
+                    />
+                  </div>
 
               {/* Font Family */}
               <div className="flex items-center justify-between gap-2">
@@ -2046,6 +2120,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   </label>
                 </div>
               </div>
+                </>
+              )}
 
               {/* Opacity Slider */}
               <div className="flex items-center gap-2.5 pt-0.5">
@@ -2611,7 +2687,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                       onChange={(e) =>
                         onTrimChange(
                           project.trim_start,
-                          Math.min(maxDur, Math.max(project.trim_start + 0.3, Number(e.target.value) || maxDur))
+                          Math.max(project.trim_start + 0.3, Number(e.target.value) || maxDur)
                         )
                       }
                       className="w-10 bg-transparent text-right text-white outline-none"
@@ -2619,6 +2695,66 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   </label>
                 </div>
               )}
+
+              {/* Clip Timing & After-Video Canvas Background Color (e.g. 15s timing on a 10s video) */}
+              {(() => {
+                const targetClip =
+                  (selectedItem?.kind === "video" &&
+                    project.clips.find((c) => c.id === selectedItem.id)) ||
+                  project.clips[0];
+                if (!targetClip) return null;
+                return (
+                  <div className="pt-2 pb-1 border-t border-[#25253d] space-y-2">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-semibold text-zinc-200 truncate">
+                        Clip Timing &amp; Tail BG
+                      </span>
+                      {targetClip.source_duration != null && (
+                        <span className="text-[9px] font-mono text-sky-300">
+                          Src {targetClip.source_duration.toFixed(1)}s
+                        </span>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                      <label className="bg-[#1b1b2e] border border-[#2c2c48] rounded px-2 py-1 flex items-center justify-between font-mono">
+                        <span className="text-zinc-500">Dur (s)</span>
+                        <input
+                          data-testid="clip-duration-input"
+                          type="number"
+                          min={0.5}
+                          max={300}
+                          step={0.5}
+                          value={Number(targetClip.duration.toFixed(1))}
+                          onChange={(e) => {
+                            const nextDur = Math.max(0.5, Number(e.target.value) || 5);
+                            onResizeClip(targetClip.id, nextDur);
+                          }}
+                          className="w-12 bg-transparent text-right text-white outline-none"
+                        />
+                      </label>
+                      <label className="bg-[#1b1b2e] border border-[#2c2c48] rounded px-2 py-1 flex items-center justify-between">
+                        <span className="text-zinc-400">Tail BG</span>
+                        <input
+                          data-testid="clip-tail-bg-input"
+                          type="color"
+                          value={targetClip.bg_color || "#0b0d12"}
+                          onChange={(e) =>
+                            onChangeClips(
+                              project.clips.map((c) =>
+                                c.id === targetClip.id
+                                  ? { ...c, bg_color: e.target.value }
+                                  : c
+                              )
+                            )
+                          }
+                          className="w-5 h-5 bg-transparent border-0 cursor-pointer"
+                          title="Canvas background color shown after source video finishes"
+                        />
+                      </label>
+                    </div>
+                  </div>
+                );
+              })()}
 
               <button
                 type="button"
@@ -2814,7 +2950,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                         ...project.transition,
                         intro_transition: tx.xfade,
                       });
-                      onPreviewTransition(tx.xfade);
+                      onPreviewTransition(tx.xfade === "none" ? "" : tx.xfade);
                     }}
                     className={`py-1 px-2 rounded text-[10px] truncate border ${
                       project.transition.intro_transition === tx.xfade
@@ -2909,13 +3045,14 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
                       onChangeClips(
                         project.clips.map((c, i) =>
                           i === selectedCutIndex ? { ...c, transition: "none" } : c
                         )
-                      )
-                    }
+                      );
+                      onPreviewTransition("");
+                    }}
                     className="px-2.5 py-1.5 rounded-lg bg-[#25253d] hover:bg-[#323254] text-[11px] text-zinc-200"
                   >
                     Clear

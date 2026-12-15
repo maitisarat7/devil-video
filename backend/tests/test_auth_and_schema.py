@@ -14,12 +14,31 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from app.dependencies.auth import check_storage_quota, get_optional_user, require_admin
-from app.models import UserProfile
+from app.models import FeatureFlagsPatch, UserProfile
+from app.routers.admin import R2_GLOBAL_QUOTA_BYTES
+from app.services import feature_flags
 from app.services.r2_service import build_r2_key
 
 
 def test_build_r2_key_uses_user_scoped_prefix():
     assert build_r2_key("user-123", "../clip.mp4") == "users/user-123/clip.mp4"
+
+
+def test_r2_global_quota_is_10gb():
+    assert R2_GLOBAL_QUOTA_BYTES == 10 * 1024 * 1024 * 1024
+
+
+def test_feature_flags_roundtrip(tmp_path, monkeypatch):
+    monkeypatch.setattr(feature_flags, "FLAGS_FILE", tmp_path / "flags.json")
+    initial = feature_flags.get_feature_flags()
+    assert initial.free_user_server_export_enabled is False
+
+    updated = feature_flags.update_feature_flags(
+        FeatureFlagsPatch(free_user_whisper_enabled=False, free_user_server_export_enabled=True)
+    )
+    assert updated.free_user_whisper_enabled is False
+    assert updated.free_user_server_export_enabled is True
+    assert feature_flags.get_feature_flags().free_user_whisper_enabled is False
 
 
 def test_hybrid_guest_mode_allows_unauthenticated_when_not_strict(monkeypatch):

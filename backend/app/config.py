@@ -184,3 +184,12 @@ def r2_configured() -> bool:
 
 def auth_required_strict() -> bool:
     return os.environ.get("DV_REQUIRE_AUTH", "false").strip().lower() in ("1", "true", "yes")
+
+
+def get_admin_emails() -> set[str]:
+    raw = os.environ.get("DV_ADMIN_EMAILS", "")
+    return {e.strip().lower() for e in raw.split(",") if e.strip()}
+
+
+def allow_first_admin_claim() -> bool:
+    return os.environ.get("DV_ALLOW_FIRST_ADMIN_CLAIM", "true").strip().lower() in ("1", "true", "yes")

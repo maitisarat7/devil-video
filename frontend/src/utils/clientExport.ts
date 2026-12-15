@@ -1,5 +1,6 @@
 import { FONT_WEIGHT_VARIANTS } from "../data/catalog";
 import type { Project, ShapeElementItem } from "../types/studio";
+import { drawAnimatedSampleScene } from "./sampleMediaGen";
 import { buildSrtContent, hexToRgba } from "./time";
 
 export interface ClientExportOutput {
@@ -12,7 +13,7 @@ export interface ClientExportOutput {
 
 async function seekVideoFrame(video: HTMLVideoElement, targetSec: number): Promise<void> {
   const clamped = Math.max(0, Math.min(video.duration || targetSec, targetSec));
-  if (Math.abs(video.currentTime - clamped) < 0.02 && video.readyState >= 2) {
+  if (Math.abs(video.currentTime - clamped) < 0.03 && video.readyState >= 2) {
     return;
   }
   await new Promise<void>((resolve) => {
@@ -25,7 +26,7 @@ async function seekVideoFrame(video: HTMLVideoElement, targetSec: number): Promi
     };
     video.addEventListener("seeked", finish, { once: true });
     video.currentTime = clamped;
-    window.setTimeout(finish, 180);
+    window.setTimeout(finish, 140);
   });
 }
 
@@ -124,12 +125,20 @@ export async function exportProjectInBrowser(
   const width = Math.max(360, Math.round((rawW * scaleDown) / 2) * 2);
   const height = Math.max(360, Math.round((rawH * scaleDown) / 2) * 2);
 
+  const streamCanvas = document.createElement("canvas");
+  streamCanvas.width = width;
+  streamCanvas.height = height;
+  const streamCtx = streamCanvas.getContext("2d");
+  if (!streamCtx) {
+    throw new Error("Canvas 2D context is not available in this browser.");
+  }
+  // Offscreen render buffer: every async seek + draw finishes here BEFORE synchronous blit to streamCanvas (zero flicker)
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext("2d");
   if (!ctx) {
-    throw new Error("Canvas 2D context is not available in this browser.");
+    throw new Error("Offscreen Canvas 2D context is not available in this browser.");
   }
   const patchCanvas = document.createElement("canvas");
   patchCanvas.width = width;
@@ -220,7 +229,7 @@ export async function exportProjectInBrowser(
       ? candidateMimes.filter((m) => MediaRecorder.isTypeSupported(m))
       : [];
 
-  if (supportedMimes.length === 0 || typeof canvas.captureStream !== "function") {
+  if (supportedMimes.length === 0 || typeof streamCanvas.captureStream !== "function") {
     throw new Error(
       "Browser MediaRecorder is unavailable. Start the FastAPI + FFmpeg backend for MP4 rendering."
     );
@@ -234,17 +243,49 @@ export async function exportProjectInBrowser(
       ? 2_000_000
       : 3_800_000;
 
-  const drawFrame = async (relSec: number) => {
+  const drawFrame = async (relSec: number, allowContinuousPlay = false) => {
     const t = trimStart + relSec;
-    ctx.save();
-    ctx.fillStyle = "#0b0d12";
-    ctx.fillRect(0, 0, width, height);
 
-    // Find active clip at t
+    // 1. Seek or pace active clip video BEFORE touching any canvas pixels (zero blank-frame flicker)
     const activeClip =
       clipsToLoad.find((c) => t >= c.start && t < c.start + c.duration) ??
       clipsToLoad[clipsToLoad.length - 1] ??
       null;
+    const activeVideo = activeClip ? clipVideos.get(activeClip.id) : undefined;
+    const clipLocalSec = activeClip ? Math.max(0, t - activeClip.start) : t;
+    const vidDur =
+      activeVideo && Number.isFinite(activeVideo.duration) && activeVideo.duration > 0
+        ? activeVideo.duration
+        : activeClip?.source_duration ?? Infinity;
+    const videoStillActive = Boolean(
+      activeClip && clipLocalSec < Math.max(0.05, vidDur) - 0.04
+    );
+
+    if (activeVideo && activeClip && videoStillActive) {
+      if (allowContinuousPlay) {
+        if (activeVideo.paused) {
+          await seekVideoFrame(activeVideo, clipLocalSec);
+          activeVideo.play().catch(() => {});
+        } else if (Math.abs(activeVideo.currentTime - clipLocalSec) > 0.14) {
+          await seekVideoFrame(activeVideo, clipLocalSec);
+        }
+      } else {
+        if (!activeVideo.paused) activeVideo.pause();
+        await seekVideoFrame(activeVideo, clipLocalSec);
+      }
+    } else if (activeVideo && !activeVideo.paused) {
+      activeVideo.pause();
+    }
+    clipVideos.forEach((vid, id) => {
+      if (activeClip?.id !== id && !vid.paused) {
+        vid.pause();
+      }
+    });
+
+    // 2. Compose full frame onto offscreen canvas (use clip bg_color as canvas background when video has ended)
+    ctx.save();
+    ctx.fillStyle = activeClip?.bg_color || "#0b0d12";
+    ctx.fillRect(0, 0, width, height);
 
     // Apply zoom & pan
     const z = project.canvas_transform.zoom || 1;
@@ -257,7 +298,7 @@ export async function exportProjectInBrowser(
     ctx.translate(-width / 2, -height / 2);
 
     const vfx = project.video_effect;
-    if (vfx) {
+    if (vfx && vfx.effect_id !== "none") {
       ctx.globalAlpha = vfx.opacity ?? 1;
       if (vfx.effect_id === "blur") ctx.filter = "blur(4px)";
       else if (vfx.effect_id === "bw") ctx.filter = "grayscale(1) contrast(1.18)";
@@ -267,17 +308,42 @@ export async function exportProjectInBrowser(
       else if (vfx.effect_id === "light_leak") ctx.filter = "brightness(1.08) saturate(1.25)";
     }
 
-    const activeVideo = activeClip ? clipVideos.get(activeClip.id) : undefined;
-    if (activeVideo && activeClip) {
-      await seekVideoFrame(activeVideo, t - activeClip.start);
-      // Fit contain preserving aspect ratio inside canvas
+    // Background-pinned cover images (cover canvas preserving aspect ratio - never stretched)
+    const activeBgImages = project.overlays.filter(
+      (ov) =>
+        ov.kind === "image" &&
+        ov.is_background &&
+        t >= ov.start &&
+        t <= ov.end &&
+        overlayImages.has(ov.id)
+    );
+    for (const bgOv of activeBgImages) {
+      const bgImg = overlayImages.get(bgOv.id);
+      if (!bgImg) continue;
+      ctx.save();
+      ctx.globalAlpha = (vfx ? vfx.opacity ?? 1 : 1) * bgOv.opacity;
+      const coverScale = Math.max(
+        width / Math.max(1, bgImg.naturalWidth),
+        height / Math.max(1, bgImg.naturalHeight)
+      );
+      const dw = bgImg.naturalWidth * coverScale;
+      const dh = bgImg.naturalHeight * coverScale;
+      ctx.drawImage(bgImg, (width - dw) / 2, (height - dh) / 2, dw, dh);
+      ctx.restore();
+    }
+
+    if (activeVideo && activeClip && videoStillActive) {
+      // Fit contain preserving aspect ratio inside canvas (never stretched)
       const vw = activeVideo.videoWidth || width;
       const vh = activeVideo.videoHeight || height;
       const ratio = Math.min(width / vw, height / vh);
       const dw = vw * ratio;
       const dh = vh * ratio;
       ctx.drawImage(activeVideo, (width - dw) / 2, (height - dh) / 2, dw, dh);
-    } else if (activeClip) {
+    } else if (activeClip?.sample_scene && videoStillActive) {
+      // Built-in real animated sample video scenes during source_duration
+      drawAnimatedSampleScene(ctx, activeClip.sample_scene, clipLocalSec, width, height);
+    } else if (activeClip && !activeVideo && !activeClip.sample_scene && activeBgImages.length === 0) {
       const grad = ctx.createLinearGradient(0, 0, width, height);
       grad.addColorStop(0, activeClip.bg_color || "#161d2b");
       grad.addColorStop(0.55, "#12151c");
@@ -378,9 +444,9 @@ export async function exportProjectInBrowser(
       ctx.restore();
     }
 
-    // Overlays (vignette, image, badge)
+    // Foreground Overlays (vignette, image, badge; background images already painted beneath)
     for (const ov of project.overlays) {
-      if (t < ov.start || t > ov.end) continue;
+      if (t < ov.start || t > ov.end || ov.is_background) continue;
       if (ov.kind === "vignette") {
         const vig = ctx.createRadialGradient(
           width / 2,
@@ -614,8 +680,12 @@ export async function exportProjectInBrowser(
   };
 
   const recordPass = async (chosenMime: string): Promise<Blob> => {
-    await drawFrame(0);
-    const stream = canvas.captureStream(fpsNum);
+    await drawFrame(0, false);
+    streamCtx.drawImage(canvas, 0, 0);
+    const stream = streamCanvas.captureStream(fpsNum);
+    const videoTrack = stream.getVideoTracks()[0] as
+      | (MediaStreamTrack & { requestFrame?: () => void })
+      | undefined;
     const recorder = new MediaRecorder(stream, {
       mimeType: chosenMime,
       videoBitsPerSecond,
@@ -625,16 +695,32 @@ export async function exportProjectInBrowser(
       if (ev.data && ev.data.size > 0) chunks.push(ev.data);
     };
 
-    const stepMs = 50;
-    const totalSteps = Math.max(12, Math.ceil((totalDur * 1000) / stepMs));
-    const frameIntervalMs = Math.min(40, Math.max(18, Math.floor(2200 / totalSteps)));
+    const framePeriodMs = 1000 / fpsNum;
+    const totalSteps = Math.max(fpsNum, Math.round(totalDur * fpsNum));
 
     recorder.start(100);
-    for (let i = 0; i <= totalSteps; i++) {
-      const rel = (i / totalSteps) * totalDur;
-      await drawFrame(rel);
-      onProgress?.(Math.min(96, Math.round((i / totalSteps) * 95)));
-      await new Promise((r) => window.setTimeout(r, frameIntervalMs));
+    try {
+      const startPerf = performance.now();
+      for (let i = 0; i <= totalSteps; i++) {
+        const rel = Math.min(totalDur, i / fpsNum);
+        await drawFrame(rel, true);
+        const waitMs = startPerf + i * framePeriodMs - performance.now();
+        if (waitMs > 2) {
+          await new Promise((r) => window.setTimeout(r, waitMs));
+        }
+        // Single synchronous blit to the live MediaRecorder canvas (zero flicker / clean FPS)
+        streamCtx.drawImage(canvas, 0, 0);
+        try {
+          videoTrack?.requestFrame?.();
+        } catch {
+          // ignore if track handles frame cadence automatically
+        }
+        if (i % 3 === 0 || i === totalSteps) {
+          onProgress?.(Math.min(96, Math.round((i / totalSteps) * 95)));
+        }
+      }
+    } finally {
+      clipVideos.forEach((v) => v.pause());
     }
 
     const blob = await new Promise<Blob>((resolve) => {

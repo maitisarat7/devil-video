@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import React, { useState } from "react";
 import {
   ChevronDown,
   FilePlus2,
@@ -33,7 +33,7 @@ interface TopBarProps {
   onOpenShortcuts: () => void;
   onSelectProject: (projectId: string) => void;
   onOpenNewProject: () => void;
-  onUploadFile: (file: File) => void;
+  onUploadFile?: (file: File) => void;
   onCreateDemo: () => void;
   onRenameProject: (name: string) => void;
   onSaveProject: () => void;
@@ -57,7 +57,6 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenShortcuts,
   onSelectProject,
   onOpenNewProject,
-  onUploadFile,
   onCreateDemo,
   onRenameProject,
   onSaveProject,
@@ -67,7 +66,6 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenAdmin,
   onSignOut,
 }) => {
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState(project.name);
   const [showProjectsMenu, setShowProjectsMenu] = useState(false);
@@ -297,41 +295,31 @@ export const TopBar: React.FC<TopBarProps> = ({
             </button>
           </div>
         ) : (
-          <button
-            type="button"
-            data-testid="topbar-signin-btn"
-            onClick={onOpenAuth}
-            title="Sign in with Supabase Auth"
-            className="px-2.5 py-1.5 rounded-lg bg-[#1b1b2e] hover:bg-[#24243e] border border-[#2c2c48] text-xs font-medium text-zinc-200 flex items-center gap-1.5 transition"
-          >
-            <LogIn className="w-3.5 h-3.5 text-[#a29bfe]" />
-            <span className="hidden sm:inline">Sign In</span>
-          </button>
+          <div className="flex items-center gap-1.5">
+            {onOpenAdmin && (
+              <button
+                type="button"
+                data-testid="topbar-admin-btn"
+                onClick={onOpenAdmin}
+                title="Open Admin Panel (/admin)"
+                className="px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-xs font-medium text-amber-200 flex items-center gap-1.5 transition"
+              >
+                <Shield className="w-3.5 h-3.5 text-amber-300" />
+                <span className="hidden sm:inline">Admin</span>
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="topbar-signin-btn"
+              onClick={onOpenAuth}
+              title="Sign in with Supabase Auth"
+              className="px-2.5 py-1.5 rounded-lg bg-[#1b1b2e] hover:bg-[#24243e] border border-[#2c2c48] text-xs font-medium text-zinc-200 flex items-center gap-1.5 transition"
+            >
+              <LogIn className="w-3.5 h-3.5 text-[#a29bfe]" />
+              <span className="hidden sm:inline">Sign In</span>
+            </button>
+          </div>
         )}
-
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="video/*"
-          className="hidden"
-          onChange={(e) => {
-            const file = e.target.files?.[0];
-            if (file) {
-              onUploadFile(file);
-              e.target.value = "";
-            }
-          }}
-        />
-        <button
-          type="button"
-          onClick={() => fileInputRef.current?.click()}
-          disabled={!!isBusy}
-          title="Import video file"
-          className="px-2.5 py-1.5 rounded-lg bg-[#1b1b2e] hover:bg-[#24243e] border border-[#2c2c48] text-xs font-medium text-zinc-200 flex items-center gap-1.5 transition"
-        >
-          <Upload className="w-3.5 h-3.5 text-[#a29bfe]" />
-          <span className="hidden sm:inline">Import</span>
-        </button>
 
         <button
           type="button"

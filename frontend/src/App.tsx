@@ -18,7 +18,7 @@ import {
   uploadProjectAsset,
   uploadProjectVideo,
 } from "./api/client";
-import { AdminPanelModal } from "./components/AdminPanelModal";
+import { AdminPage } from "./components/AdminPage";
 import { AuthModal } from "./components/AuthModal";
 import {
   BottomTimeline,
@@ -32,6 +32,7 @@ import { TopBar } from "./components/TopBar";
 import { VideoPreview } from "./components/VideoPreview";
 import { VOICE_CATALOG, type StudioTemplate, type VideoEffectPreset } from "./data/catalog";
 import { supabase } from "./lib/supabase";
+import { buildRealDefaultMediaLibrary } from "./utils/sampleMediaGen";
 import type {
   BrandWatermarkConfig,
   CanvasTransform,
@@ -40,6 +41,7 @@ import type {
   CaptionSegment,
   DrawStrokeItem,
   ExportResult,
+  FeatureFlagsConfig,
   MediaLibraryItem,
   MusicTrackItem,
   OverlayItem,
@@ -90,64 +92,7 @@ const SHORTCUTS_LIST = [
   { keys: "Esc / ?", desc: "Clear selection / Toggle Shortcuts" },
 ];
 
-const DEFAULT_MEDIA_LIBRARY: MediaLibraryItem[] = [
-  {
-    id: "lib_mountain",
-    kind: "video",
-    name: "Mountain.mp4",
-    duration: 12,
-    bg_color: "#1e3a5f",
-    gradient: "from-sky-700 via-blue-900 to-slate-900",
-  },
-  {
-    id: "lib_beach",
-    kind: "video",
-    name: "Beach.mp4",
-    duration: 8,
-    bg_color: "#0f4c5c",
-    gradient: "from-cyan-600 via-teal-800 to-slate-900",
-  },
-  {
-    id: "lib_city",
-    kind: "video",
-    name: "City.mp4",
-    duration: 15,
-    bg_color: "#23254a",
-    gradient: "from-indigo-600 via-slate-800 to-zinc-900",
-  },
-  {
-    id: "lib_flower",
-    kind: "image",
-    name: "Flower.jpg",
-    duration: 6,
-    bg_color: "#7c2d5c",
-    gradient: "from-pink-600 via-rose-800 to-slate-900",
-  },
-  {
-    id: "lib_forest",
-    kind: "video",
-    name: "Forest.mp4",
-    duration: 10,
-    bg_color: "#14452f",
-    gradient: "from-emerald-700 via-green-900 to-slate-900",
-  },
-  {
-    id: "lib_sunset",
-    kind: "video",
-    name: "Sunset.mp4",
-    duration: 14,
-    bg_color: "#7c2d12",
-    gradient: "from-amber-500 via-orange-800 to-slate-900",
-  },
-  {
-    id: "lib_music_bg",
-    kind: "audio",
-    name: "Background Music.mp3",
-    duration: 30,
-    bg_color: "#1e1b4b",
-    gradient: "from-indigo-800 via-violet-900 to-slate-950",
-  },
-];
+const DEFAULT_MEDIA_LIBRARY: MediaLibraryItem[] = buildRealDefaultMediaLibrary();
 
 export function App() {
   const [project, setProject] = useState<Project>(() =>
@@ -179,8 +124,28 @@ export function App() {
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [showNewProjectModal, setShowNewProjectModal] = useState(false);
   const [showAuthModal, setShowAuthModal] = useState(false);
-  const [showAdminModal, setShowAdminModal] = useState(false);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+  const [routePath, setRoutePath] = useState<string>(
+    () => window.location.pathname || "/"
+  );
+  const [featureFlags, setFeatureFlags] = useState<FeatureFlagsConfig>({
+    free_user_whisper_enabled: true,
+    free_user_tts_enabled: true,
+    free_user_server_export_enabled: false,
+  });
+
+  const navigateTo = useCallback((path: "/" | "/admin") => {
+    if (window.location.pathname !== path) {
+      window.history.pushState({}, "", path);
+    }
+    setRoutePath(path);
+  }, []);
+
+  useEffect(() => {
+    const onPop = () => setRoutePath(window.location.pathname || "/");
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
 
   const [animReplayKey, setAnimReplayKey] = useState(0);
   const [previewTx, setPreviewTx] = useState<{
@@ -268,6 +233,7 @@ export function App() {
         ]);
         if (cancelled) return;
         setCapabilities(caps);
+        if (caps.feature_flags) setFeatureFlags(caps.feature_flags);
         setProjects(list);
         setBackendOnline(true);
 
@@ -310,14 +276,47 @@ export function App() {
     };
   }, []);
 
+  const createLocalAdminProfile = useCallback(
+    (): UserProfile => ({
+      id: "local-admin",
+      email: "admin@local.studio",
+      role: "admin",
+      storage_used_bytes: 0,
+      storage_limit_bytes: 524288000,
+      is_banned: false,
+      created_at: new Date().toISOString(),
+    }),
+    []
+  );
+
   const refreshAuthStatus = useCallback(async () => {
     try {
       const status = await fetchMyAuthStatus();
-      setUserProfile(status.profile);
+      if (status.profile) {
+        setUserProfile(status.profile);
+      } else if (
+        localStorage.getItem("dv_local_admin") === "1" &&
+        !status.cloud_configured
+      ) {
+        setUserProfile(createLocalAdminProfile());
+      } else {
+        setUserProfile(null);
+      }
+      if (status.feature_flags) setFeatureFlags(status.feature_flags);
     } catch {
-      setUserProfile(null);
+      if (localStorage.getItem("dv_local_admin") === "1") {
+        setUserProfile(createLocalAdminProfile());
+      } else {
+        setUserProfile(null);
+      }
     }
-  }, []);
+  }, [createLocalAdminProfile]);
+
+  const handleEnableLocalAdmin = useCallback(() => {
+    localStorage.setItem("dv_local_admin", "1");
+    setUserProfile(createLocalAdminProfile());
+    showToast("success", "Local Studio Admin enabled.");
+  }, [createLocalAdminProfile, showToast]);
 
   useEffect(() => {
     void refreshAuthStatus();
@@ -1064,6 +1063,8 @@ export function App() {
             localUrl: objUrl,
             start: Number(cursor.toFixed(2)),
             duration: probedDur,
+            source_duration: probedDur,
+            bg_color: "#0b0d12",
           };
           const totalDur = Number((cursor + probedDur).toFixed(2));
           return {
@@ -1578,21 +1579,31 @@ export function App() {
   const handleAddLibraryMediaToTimeline = (item: MediaLibraryItem) => {
     setLastExport(null);
     if (item.kind === "audio") {
-      const dur = Math.max(1, Math.min(item.duration, project.metadata.duration || 12));
+      const isSfx = item.category === "sfx" || item.duration <= 4;
+      const startAt = isSfx ? Number(currentTime.toFixed(2)) : 0;
+      const maxSpan = Math.max(project.metadata.duration || 15, item.duration >= 60 ? 30 : item.duration);
+      const dur = isSfx
+        ? Math.max(0.3, item.duration)
+        : Math.max(1, Math.min(item.duration, maxSpan));
       handleChangeMusicTracks([
         ...project.music_tracks,
         {
           id: `mus-${Date.now()}`,
           title: item.name,
-          source: "local",
+          source: isSfx ? "sfx" : "local",
           filename: item.filename || "",
           audioUrl: item.url,
-          start: 0,
+          start: startAt,
           duration: dur,
-          volume: 0.6,
+          volume: isSfx ? 0.85 : 0.55,
         },
       ]);
-      showToast("success", `Added ${item.name} to Audio Track.`);
+      showToast(
+        "success",
+        isSfx
+          ? `Added SFX ${item.name} at ${startAt.toFixed(1)}s.`
+          : `Added ${item.name} to Audio Track.`
+      );
       return;
     }
 
@@ -1640,7 +1651,9 @@ export function App() {
           filename: item.filename || "",
           localUrl: item.url,
           start: Number(cursor.toFixed(2)),
-          duration: item.duration || 5,
+          duration: item.duration || 10,
+          source_duration: item.source_duration ?? item.duration ?? 10,
+          sample_scene: item.sample_scene,
           bg_color: item.bg_color || "#1e3a5f",
         };
         const totalDur = Number((cursor + newClip.duration).toFixed(2));
@@ -2039,7 +2052,12 @@ export function App() {
         project.overlays.some((ov) => Boolean(ov.preset_id)) ||
         project.clips.some((c) => Boolean(c.localUrl) || !c.filename);
 
+      const serverAllowed =
+        userProfile?.role === "admin" ||
+        featureFlags.free_user_server_export_enabled;
+
       if (
+        serverAllowed &&
         backendOnline &&
         project.active_filename &&
         capabilities?.ffmpeg &&
@@ -2107,20 +2125,77 @@ export function App() {
     (duration: number, width: number, height: number) => {
       setProject((prev) => {
         if (prev.metadata.duration > 0 && prev.clips.length > 1) return prev;
-        const nextClips =
-          prev.clips.length === 1 && prev.clips[0].filename === "" && !prev.clips[0].localUrl
-            ? prev.clips
-            : prev.clips.map((c, i) => (i === 0 ? { ...c, duration } : c));
+        const first = prev.clips[0];
+        if (!first || (first.filename === "" && !first.localUrl)) return prev;
+        // Preserve custom clip timing if user extended the clip past source video length (e.g., 10s video inside 15s timing)
+        const preservedDur =
+          first.source_duration != null && first.duration > duration
+            ? first.duration
+            : duration;
+        const nextClips = prev.clips.map((c, i) =>
+          i === 0 ? { ...c, duration: preservedDur, source_duration: duration } : c
+        );
+        const totalDur = Math.max(prev.trim_end || 0, preservedDur);
         return {
           ...prev,
-          trim_end: duration,
+          trim_end: totalDur,
           clips: nextClips,
-          metadata: { ...prev.metadata, duration, width, height },
+          metadata: { ...prev.metadata, duration: totalDur, width, height },
         };
       });
     },
     []
   );
+
+  if (routePath === "/admin") {
+    return (
+      <>
+        <AdminPage
+          userProfile={userProfile}
+          featureFlags={featureFlags}
+          backendOnline={backendOnline}
+          localProjectsCount={projects.length}
+          onNavigateStudio={() => navigateTo("/")}
+          onOpenAuth={() => setShowAuthModal(true)}
+          onEnableLocalAdmin={handleEnableLocalAdmin}
+          onProfilePromoted={(promoted) => setUserProfile(promoted)}
+          onFeatureFlagsUpdated={setFeatureFlags}
+          onToast={showToast}
+        />
+        <AuthModal
+          isOpen={showAuthModal}
+          onClose={() => setShowAuthModal(false)}
+          onAuthSuccess={() => {
+            void refreshAuthStatus();
+            showToast("success", "Signed in to Video Studio!");
+          }}
+        />
+        {toast && (
+          <div
+            className={`fixed top-14 right-4 z-50 px-3.5 py-2 rounded-xl border shadow-2xl text-xs font-medium flex items-center gap-2 ${
+              toast.kind === "error"
+                ? "bg-rose-950/95 border-rose-700 text-rose-100"
+                : "bg-emerald-950/95 border-emerald-700 text-emerald-100"
+            }`}
+          >
+            {toast.kind === "error" ? (
+              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            )}
+            <span>{toast.text}</span>
+            <button
+              type="button"
+              onClick={() => setToast(null)}
+              className="text-zinc-400 hover:text-white ml-1"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+      </>
+    );
+  }
 
   return (
     <div
@@ -2187,8 +2262,9 @@ export function App() {
         }
         userProfile={userProfile}
         onOpenAuth={() => setShowAuthModal(true)}
-        onOpenAdmin={() => setShowAdminModal(true)}
+        onOpenAdmin={() => navigateTo("/admin")}
         onSignOut={async () => {
+          localStorage.removeItem("dv_local_admin");
           if (supabase) await supabase.auth.signOut();
           setUserProfile(null);
           showToast("success", "Signed out.");
@@ -2256,7 +2332,7 @@ export function App() {
           onUploadAsset={handleUploadAsset}
           onReplayAnimation={() => setAnimReplayKey((k) => k + 1)}
           onPreviewTransition={(xfade) =>
-            setPreviewTx({ xfade, key: Date.now() })
+            setPreviewTx(!xfade || xfade === "none" ? null : { xfade, key: Date.now() })
           }
           onSelectProject={handleSelectProject}
           onUploadFile={handleUploadFile}
@@ -2272,6 +2348,11 @@ export function App() {
           onSelectEffectPreset={(preset) => {
             handleSelectItem(null, false);
             setSelectedCutIndex(null);
+            if (preset.id === "none") {
+              handleChangeVideoEffect(null);
+              setSelectedEffectPreset(null);
+              return;
+            }
             setSelectedEffectPreset(preset);
             setRightTab("effect");
           }}
@@ -2311,6 +2392,7 @@ export function App() {
             onChangeStyle={handleChangeStyle}
             onChangeCaptions={handleChangeCaptions}
             onChangeCanvasTransform={handleChangeCanvasTransform}
+            onChangeCanvasSize={handleChangeCanvasSize}
             onChangeElements={handleChangeElements}
             onChangeOverlays={handleChangeOverlays}
             onChangeDrawStrokes={handleChangeDrawStrokes}
@@ -2354,7 +2436,7 @@ export function App() {
           onToggleNormalizeAudio={handleToggleNormalizeAudio}
           onReplayAnimation={() => setAnimReplayKey((k) => k + 1)}
           onPreviewTransition={(xfade) =>
-            setPreviewTx({ xfade, key: Date.now() })
+            setPreviewTx(!xfade || xfade === "none" ? null : { xfade, key: Date.now() })
           }
           onOpenLeftTransitions={() => {
             setActiveTab("transitions");
@@ -2388,6 +2470,7 @@ export function App() {
         overlays={project.overlays}
         transition={project.transition}
         videoEffect={project.video_effect}
+        subtitleAnimation={project.subtitle_style.animation}
         selectedItem={selectedItem}
         silenceRemoved={project.silence_removed}
         hasClipboard={Boolean(clipboard)}
@@ -2460,13 +2543,6 @@ export function App() {
           void refreshAuthStatus();
           showToast("success", "Signed in to Video Studio!");
         }}
-      />
-
-      {/* Admin Dashboard Modal (role === 'admin') */}
-      <AdminPanelModal
-        isOpen={showAdminModal}
-        onClose={() => setShowAdminModal(false)}
-        onToast={showToast}
       />
 
       {/* Keyboard Shortcuts Cheat-Sheet Modal */}

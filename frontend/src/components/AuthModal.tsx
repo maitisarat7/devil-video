@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { AlertCircle, CheckCircle2, Cloud, Loader2, Lock, Mail, Sparkles, X } from "lucide-react";
+import { AlertCircle, CheckCircle2, Cloud, Eye, EyeOff, KeyRound, Loader2, Lock, Mail, Sparkles, X } from "lucide-react";
 import { supabase, supabaseConfigured } from "../lib/supabase";
 
 interface AuthModalProps {
@@ -13,9 +13,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   onClose,
   onAuthSuccess,
 }) => {
-  const [mode, setMode] = useState<"signin" | "signup">("signin");
+  const [mode, setMode] = useState<"signin" | "signup" | "reset">("signin");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
@@ -26,6 +27,32 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     e.preventDefault();
     setErrorMsg(null);
     setInfoMsg(null);
+
+    if (mode === "reset") {
+      if (!email.trim()) {
+        setErrorMsg("Enter your account email to receive a password reset link.");
+        return;
+      }
+      if (!supabase) {
+        setInfoMsg(
+          "Password reset emails are dispatched via Supabase Auth once VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY are configured."
+        );
+        return;
+      }
+      setLoading(true);
+      try {
+        const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+          redirectTo: window.location.origin,
+        });
+        if (error) throw error;
+        setInfoMsg(`Password reset link sent to ${email.trim()}. Check your inbox.`);
+      } catch (err) {
+        setErrorMsg((err as Error).message || "Failed to send password reset email.");
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
 
     if (!supabase) {
       setErrorMsg(
@@ -96,7 +123,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </div>
             <div>
               <h2 className="text-sm font-semibold text-white">
-                {mode === "signin" ? "Sign In to Video Studio" : "Create Studio Account"}
+                {mode === "signin"
+                  ? "Sign In to Video Studio"
+                  : mode === "signup"
+                  ? "Create Studio Account"
+                  : "Reset Account Password"}
               </h2>
               <p className="text-[11px] text-zinc-400">
                 Supabase Auth • 500 MB Free Cloud Storage (R2)
@@ -127,11 +158,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           )}
 
           {/* Mode Tabs */}
-          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#1b1b2e] border border-[#2c2c48] text-xs font-medium">
+          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#1b1b2e] border border-[#2c2c48] text-xs font-medium">
             <button
               type="button"
               data-testid="auth-tab-signin"
-              onClick={() => setMode("signin")}
+              onClick={() => {
+                setMode("signin");
+                setErrorMsg(null);
+                setInfoMsg(null);
+              }}
               className={`py-1.5 rounded-lg transition ${
                 mode === "signin" ? "bg-[#6c5ce7] text-white" : "text-zinc-400 hover:text-white"
               }`}
@@ -141,12 +176,30 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             <button
               type="button"
               data-testid="auth-tab-signup"
-              onClick={() => setMode("signup")}
+              onClick={() => {
+                setMode("signup");
+                setErrorMsg(null);
+                setInfoMsg(null);
+              }}
               className={`py-1.5 rounded-lg transition ${
                 mode === "signup" ? "bg-[#6c5ce7] text-white" : "text-zinc-400 hover:text-white"
               }`}
             >
               Sign Up
+            </button>
+            <button
+              type="button"
+              data-testid="auth-tab-reset"
+              onClick={() => {
+                setMode("reset");
+                setErrorMsg(null);
+                setInfoMsg(null);
+              }}
+              className={`py-1.5 rounded-lg transition ${
+                mode === "reset" ? "bg-[#6c5ce7] text-white" : "text-zinc-400 hover:text-white"
+              }`}
+            >
+              Reset
             </button>
           </div>
 
@@ -201,22 +254,52 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </div>
             </label>
 
-            <label className="block space-y-1">
-              <span className="text-[11px] font-medium text-zinc-300">Password</span>
-              <div className="relative">
-                <Lock className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  data-testid="auth-password-input"
-                  type="password"
-                  required
-                  minLength={6}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••"
-                  className="w-full bg-[#1b1b2e] border border-[#2c2c48] focus:border-[#6c5ce7] rounded-xl pl-9 pr-3 py-2 text-xs text-white outline-none"
-                />
+            {mode !== "reset" && (
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-medium text-zinc-300">Password</span>
+                  <button
+                    type="button"
+                    data-testid="auth-forgot-password-btn"
+                    onClick={() => {
+                      setMode("reset");
+                      setErrorMsg(null);
+                      setInfoMsg(null);
+                    }}
+                    className="text-[10px] font-medium text-[#a29bfe] hover:text-white transition"
+                  >
+                    Forgot / Reset password?
+                  </button>
+                </div>
+                <div className="relative">
+                  <Lock className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    data-testid="auth-password-input"
+                    type={showPassword ? "text" : "password"}
+                    required
+                    minLength={6}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="••••••••"
+                    className="w-full bg-[#1b1b2e] border border-[#2c2c48] focus:border-[#6c5ce7] rounded-xl pl-9 pr-9 py-2 text-xs text-white outline-none"
+                  />
+                  <button
+                    type="button"
+                    data-testid="auth-toggle-password-btn"
+                    onClick={() => setShowPassword((s) => !s)}
+                    aria-label={showPassword ? "Hide password" : "Show password"}
+                    title={showPassword ? "Hide password" : "Show password"}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-zinc-400 hover:text-white transition"
+                  >
+                    {showPassword ? (
+                      <EyeOff className="w-3.5 h-3.5" />
+                    ) : (
+                      <Eye className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                </div>
               </div>
-            </label>
+            )}
 
             {errorMsg && (
               <div className="rounded-lg bg-rose-500/15 border border-rose-500/35 px-3 py-2 text-[11px] text-rose-200 flex items-start gap-1.5">
@@ -238,8 +321,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               disabled={loading}
               className="w-full py-2.5 rounded-xl bg-gradient-to-r from-[#5b4ce0] to-[#6c5ce7] hover:from-[#6c5ce7] hover:to-[#7c6cf0] text-xs font-semibold text-white flex items-center justify-center gap-2 transition disabled:opacity-60"
             >
-              {loading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              <span>{mode === "signin" ? "Sign In" : "Create Account"}</span>
+              {loading ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : mode === "reset" ? (
+                <KeyRound className="w-3.5 h-3.5" />
+              ) : null}
+              <span>
+                {mode === "signin"
+                  ? "Sign In"
+                  : mode === "signup"
+                  ? "Create Account"
+                  : "Send Reset Link"}
+              </span>
             </button>
           </form>
 

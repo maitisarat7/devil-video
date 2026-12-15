@@ -121,6 +121,7 @@ export const FONT_CATALOG: FontCatalogItem[] = [
 ];
 
 export const VIDEO_TRANSITIONS: TransitionOption[] = [
+  { id: "none", label: "None", xfade: "none", cssClass: "" },
   { id: "fade", label: "Cross Fade", xfade: "fade", cssClass: "dv-tx-fade" },
   { id: "fadeblack", label: "Fade to Black", xfade: "fadeblack", cssClass: "dv-tx-fadeblack" },
   { id: "fadewhite", label: "Fade to White", xfade: "fadewhite", cssClass: "dv-tx-fadewhite" },
@@ -722,6 +723,15 @@ export interface VideoEffectPreset {
 }
 
 export const VIDEO_EFFECT_PRESETS: VideoEffectPreset[] = [
+  {
+    id: "none",
+    name: "None",
+    categories: ["All"],
+    tab: "effects",
+    description: "No video effect or motion.",
+    cssFilter: "none",
+    cssClass: "",
+  },
   {
     id: "fade",
     name: "Fade",

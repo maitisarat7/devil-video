@@ -3,12 +3,15 @@ import {
   ArrowDownToLine,
   ArrowUpToLine,
   Copy,
+  Expand,
   Group,
+  Image as ImageIcon,
   Layers,
   Maximize2,
   Move,
   Pause,
   Play,
+  RectangleHorizontal,
   Repeat,
   RotateCw,
   SkipBack,
@@ -20,6 +23,7 @@ import {
   VolumeX,
 } from "lucide-react";
 import {
+  CANVAS_SIZE_PRESETS,
   CAPTION_ANIMATIONS,
   FONT_WEIGHT_VARIANTS,
   VIDEO_EFFECT_PRESETS,
@@ -37,6 +41,7 @@ import type {
   WatermarkRemovalRegion,
 } from "../types/studio";
 import { formatTimecode, hexToRgba } from "../utils/time";
+import { drawAnimatedSampleScene } from "../utils/sampleMediaGen";
 import type { SelectedTimelineItem } from "./BottomTimeline";
 import type { StudioTab } from "./LeftRail";
 
@@ -69,6 +74,7 @@ interface VideoPreviewProps {
   onChangeStyle: (style: SubtitleStyle) => void;
   onChangeCaptions: (captions: CaptionSegment[]) => void;
   onChangeCanvasTransform: (transform: CanvasTransform) => void;
+  onChangeCanvasSize?: (width: number, height: number) => void;
   onChangeElements: (elements: ShapeElementItem[]) => void;
   onChangeOverlays: (overlays: OverlayItem[]) => void;
   onChangeDrawStrokes: (strokes: DrawStrokeItem[]) => void;
@@ -284,6 +290,7 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
   onChangeStyle,
   onChangeCaptions,
   onChangeCanvasTransform,
+  onChangeCanvasSize,
   onChangeElements,
   onChangeOverlays,
   onChangeDrawStrokes,
@@ -291,7 +298,9 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
   onChangeBrandWatermark,
 }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const sampleCanvasRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+  const [vidNativeDur, setVidNativeDur] = useState<number | null>(null);
   const [stageHeight, setStageHeight] = useState(400);
   const [muted, setMuted] = useState(false);
   const [loopTrim, setLoopTrim] = useState(true);
@@ -299,6 +308,26 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
   const [activeStroke, setActiveStroke] = useState<DrawStrokeItem | null>(null);
   const [captionSelectedOnCanvas, setCaptionSelectedOnCanvas] = useState(false);
   const [contextMenu, setContextMenu] = useState<CanvasContextMenuState | null>(null);
+  const [edgeToEdge, setEdgeToEdge] = useState(true);
+  const [customCanvasMode, setCustomCanvasMode] = useState(false);
+  const [customW, setCustomW] = useState(() => String(project.metadata.width || 1920));
+  const [customH, setCustomH] = useState(() => String(project.metadata.height || 1080));
+
+  const playheadRef = useRef(currentTime);
+  const lastPlayEmitRef = useRef(currentTime);
+  const suppressSeekUpdateRef = useRef(false);
+  const prevClipIdRef = useRef<string | null>(null);
+  const loopTrimRef = useRef(loopTrim);
+  loopTrimRef.current = loopTrim;
+  const trimStartRef = useRef(project.trim_start || 0);
+  trimStartRef.current = project.trim_start || 0;
+
+  if (!isPlaying || Math.abs(currentTime - playheadRef.current) > 0.25) {
+    playheadRef.current = currentTime;
+    if (!isPlaying) {
+      lastPlayEmitRef.current = currentTime;
+    }
+  }
 
   const isSelected = (kind: SelectedTimelineItem["kind"], id: string) =>
     (selectedItem?.kind === kind && selectedItem?.id === id) ||
@@ -348,6 +377,38 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
   }, [contextMenu]);
 
   useEffect(() => {
+    setVidNativeDur(null);
+  }, [videoSrc]);
+
+  const effectiveSourceDur = videoSrc
+    ? vidNativeDur && Number.isFinite(vidNativeDur) && vidNativeDur > 0
+      ? vidNativeDur
+      : activeClip?.source_duration ?? Infinity
+    : activeClip?.sample_scene
+    ? activeClip.source_duration ?? activeClip.duration
+    : 0;
+  const clipLocalSec = activeClip ? Math.max(0, currentTime - activeClip.start) : currentTime;
+  const videoStillActive = Boolean(
+    (videoSrc || activeClip?.sample_scene) &&
+      clipLocalSec < Math.max(0.05, effectiveSourceDur) - 0.04
+  );
+
+  // Draw real animated built-in sample scene onto stage canvas when sample_scene is active
+  useEffect(() => {
+    const cvs = sampleCanvasRef.current;
+    if (!cvs || videoSrc || !activeClip?.sample_scene || !videoStillActive) return;
+    const ctx = cvs.getContext("2d");
+    if (!ctx) return;
+    drawAnimatedSampleScene(
+      ctx,
+      activeClip.sample_scene,
+      clipLocalSec,
+      cvs.width,
+      cvs.height
+    );
+  }, [videoSrc, activeClip?.sample_scene, videoStillActive, clipLocalSec]);
+
+  useEffect(() => {
     const vid = videoRef.current;
     if (!vid || !videoSrc) return;
     if (isPlaying) {
@@ -355,46 +416,70 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
       const endCeil = trimEnd || project.metadata.duration || vid.duration || 5;
       if (currentTime >= endCeil - 0.05 || currentTime < startFloor) {
         const clipStart = activeClip?.start ?? 0;
+        suppressSeekUpdateRef.current = true;
         vid.currentTime = Math.max(0, startFloor - clipStart);
+        playheadRef.current = startFloor;
+        lastPlayEmitRef.current = startFloor;
         onTimeUpdate(startFloor);
       }
-      vid.play().catch(() => onPlayingChange(false));
+      if (videoStillActive) {
+        vid.play().catch(() => onPlayingChange(false));
+      } else {
+        vid.pause();
+      }
     } else {
       vid.pause();
     }
-  }, [isPlaying, videoSrc, onPlayingChange]);
+  }, [isPlaying, videoSrc, videoStillActive, onPlayingChange]);
 
   useEffect(() => {
     const vid = videoRef.current;
     if (!vid || !videoSrc) return;
+    const clipId = activeClip?.id ?? null;
+    const clipSwitched = prevClipIdRef.current !== clipId;
+    prevClipIdRef.current = clipId;
+
     const clipStart = activeClip?.start ?? 0;
     const relTime = Math.max(0, currentTime - clipStart);
-    const threshold = isPlaying ? 0.45 : 0.04;
-    if (Math.abs(vid.currentTime - relTime) > threshold) {
-      vid.currentTime = relTime;
+    const maxVid = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : Infinity;
+    const threshold = isPlaying ? (clipSwitched ? 0.12 : 0.65) : 0.04;
+
+    if (
+      Math.abs(vid.currentTime - relTime) > threshold &&
+      (!isPlaying || relTime < maxVid - 0.05)
+    ) {
+      suppressSeekUpdateRef.current = true;
+      vid.currentTime = Math.min(relTime, maxVid);
+      if (isPlaying) {
+        lastPlayEmitRef.current = currentTime;
+      }
     }
   }, [currentTime, isPlaying, videoSrc, activeClip]);
 
   useEffect(() => {
-    if (videoSrc || !isPlaying) return;
+    if ((videoSrc && videoStillActive) || !isPlaying) return;
     let last = performance.now();
     let rafId = 0;
 
     const tick = (now: number) => {
-      const dt = (now - last) / 1000;
+      const dt = Math.min(0.1, Math.max(0, (now - last) / 1000));
       last = now;
-      const trimEnd = project.trim_end || project.metadata.duration || 5;
-      const trimStart = project.trim_start || 0;
-      let next = currentTime + dt;
-      if (next >= trimEnd) {
-        if (loopTrim) {
-          next = trimStart;
+      const endCeil = project.trim_end || project.metadata.duration || 5;
+      const startFloor = trimStartRef.current;
+      let next = playheadRef.current + dt;
+      if (next >= endCeil) {
+        if (loopTrimRef.current) {
+          next = startFloor;
         } else {
-          onTimeUpdate(trimEnd);
+          playheadRef.current = endCeil;
+          lastPlayEmitRef.current = endCeil;
+          onTimeUpdate(endCeil);
           onPlayingChange(false);
           return;
         }
       }
+      playheadRef.current = next;
+      lastPlayEmitRef.current = next;
       onTimeUpdate(next);
       rafId = requestAnimationFrame(tick);
     };
@@ -403,10 +488,8 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
     return () => cancelAnimationFrame(rafId);
   }, [
     videoSrc,
+    videoStillActive,
     isPlaying,
-    currentTime,
-    loopTrim,
-    project.trim_start,
     project.trim_end,
     project.metadata.duration,
     onTimeUpdate,
@@ -760,8 +843,10 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
 
   const activeTx = useMemo(() => {
     if (previewTx) {
+      if (!previewTx.xfade || previewTx.xfade === "none") return null;
       const found = VIDEO_TRANSITIONS.find((t) => t.xfade === previewTx.xfade);
-      if (found) return { cssClass: found.cssClass, key: `pv-${previewTx.key}` };
+      if (found && found.cssClass) return { cssClass: found.cssClass, key: `pv-${previewTx.key}` };
+      return null;
     }
     const cutMatch = project.clips.find(
       (c, i) =>
@@ -773,7 +858,7 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
     );
     if (cutMatch) {
       const found = VIDEO_TRANSITIONS.find((t) => t.xfade === cutMatch.transition);
-      if (found) return { cssClass: found.cssClass, key: `cut-${cutMatch.id}` };
+      if (found && found.cssClass) return { cssClass: found.cssClass, key: `cut-${cutMatch.id}` };
     }
     if (
       project.transition.intro_transition !== "none" &&
@@ -783,7 +868,7 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
       const found = VIDEO_TRANSITIONS.find(
         (t) => t.xfade === project.transition.intro_transition
       );
-      if (found) return { cssClass: found.cssClass, key: `in-${found.xfade}` };
+      if (found && found.cssClass) return { cssClass: found.cssClass, key: `in-${found.xfade}` };
     }
     if (
       project.transition.outro_transition !== "none" &&
@@ -793,20 +878,37 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
       const found = VIDEO_TRANSITIONS.find(
         (t) => t.xfade === project.transition.outro_transition
       );
-      if (found) return { cssClass: found.cssClass, key: `out-${found.xfade}` };
+      if (found && found.cssClass) return { cssClass: found.cssClass, key: `out-${found.xfade}` };
     }
     return null;
-  }, [previewTx, project.transition, project.trim_start, trimEnd, currentTime, txDuration]);
+  }, [previewTx, project.clips, project.transition, project.trim_start, trimEnd, currentTime, txDuration]);
 
   const outlineShadow =
     style.outline_width > 0
       ? `${style.outline_width}px 0 0 ${style.outline_color}, -${style.outline_width}px 0 0 ${style.outline_color}, 0 ${style.outline_width}px 0 ${style.outline_color}, 0 -${style.outline_width}px 0 ${style.outline_color}, 0 2px 6px rgba(0,0,0,0.8)`
       : "0 2px 6px rgba(0,0,0,0.7)";
 
+  const aspectRatioNum =
+    project.metadata.width && project.metadata.height
+      ? project.metadata.width / project.metadata.height
+      : 16 / 9;
   const aspectRatio =
     project.metadata.width && project.metadata.height
       ? `${project.metadata.width} / ${project.metadata.height}`
       : "16 / 9";
+
+  const bgOverlays = visibleOverlays.filter(
+    (ov) => ov.kind === "image" && Boolean(ov.is_background)
+  );
+  const fgOverlays = visibleOverlays.filter(
+    (ov) => !(ov.kind === "image" && Boolean(ov.is_background))
+  );
+  const activeCanvasPresetId =
+    CANVAS_SIZE_PRESETS.find(
+      (p) =>
+        p.width === project.metadata.width &&
+        p.height === project.metadata.height
+    )?.id ?? "custom";
 
   const isDrawMode = activeTab === "draw";
   const zoom = project.canvas_transform.zoom || 1.0;
@@ -920,6 +1022,132 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
 
   return (
     <section className="flex-1 min-w-0 min-h-0 flex flex-col bg-[#0d0d16]">
+      {/* Compact Direct Canvas Size Dropdown, Zero-Margin & Background Strip */}
+      <div
+        data-testid="canvas-aspect-bar"
+        className="h-9 shrink-0 px-2.5 bg-[#12121e] border-b border-white/[0.06] flex items-center justify-between gap-2 text-[10px] overflow-x-auto"
+      >
+        <div className="flex items-center gap-1.5 shrink-0">
+          <span className="text-zinc-500 font-semibold uppercase tracking-wider hidden sm:inline">
+            Canvas Size
+          </span>
+          <select
+            data-testid="canvas-size-dropdown"
+            aria-label="Canvas Size"
+            value={customCanvasMode ? "custom" : activeCanvasPresetId}
+            onChange={(e) => {
+              const val = e.target.value;
+              if (val === "custom") {
+                setCustomCanvasMode(true);
+                setCustomW(String(project.metadata.width || 1920));
+                setCustomH(String(project.metadata.height || 1080));
+                return;
+              }
+              setCustomCanvasMode(false);
+              const chosen = CANVAS_SIZE_PRESETS.find((p) => p.id === val);
+              if (chosen) {
+                setCustomW(String(chosen.width));
+                setCustomH(String(chosen.height));
+                onChangeCanvasSize?.(chosen.width, chosen.height);
+              }
+            }}
+            className="bg-[#1b1b2e] border border-[#2c2c48] hover:border-[#6c5ce7] focus:border-[#6c5ce7] rounded-md px-2 py-1 text-[11px] font-medium text-white outline-none cursor-pointer"
+          >
+            {CANVAS_SIZE_PRESETS.map((preset) => (
+              <option key={preset.id} value={preset.id}>
+                {preset.ratio} • {preset.label} ({preset.width}×{preset.height})
+              </option>
+            ))}
+            <option value="custom">Custom Size...</option>
+          </select>
+
+          {(customCanvasMode || activeCanvasPresetId === "custom") && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const w = Math.max(240, Math.min(3840, Number(customW) || 1920));
+                const h = Math.max(240, Math.min(3840, Number(customH) || 1080));
+                onChangeCanvasSize?.(w, h);
+              }}
+              className="flex items-center gap-1"
+            >
+              <input
+                data-testid="canvas-custom-width-input"
+                type="number"
+                min={240}
+                max={3840}
+                value={customW}
+                onChange={(e) => setCustomW(e.target.value)}
+                className="w-14 bg-[#1b1b2e] border border-[#2c2c48] rounded px-1.5 py-0.5 text-[10px] font-mono text-white text-center outline-none"
+                title="Canvas Width (px)"
+              />
+              <span className="text-zinc-500">×</span>
+              <input
+                data-testid="canvas-custom-height-input"
+                type="number"
+                min={240}
+                max={3840}
+                value={customH}
+                onChange={(e) => setCustomH(e.target.value)}
+                className="w-14 bg-[#1b1b2e] border border-[#2c2c48] rounded px-1.5 py-0.5 text-[10px] font-mono text-white text-center outline-none"
+                title="Canvas Height (px)"
+              />
+              <button
+                type="submit"
+                data-testid="canvas-custom-apply-btn"
+                className="px-2 py-0.5 rounded bg-[#6c5ce7] hover:bg-[#5f4de0] text-white font-semibold text-[10px]"
+              >
+                Apply
+              </button>
+            </form>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <span
+            data-testid="canvas-dimensions-badge"
+            className="px-1.5 py-0.5 rounded bg-black/40 border border-white/[0.06] font-mono text-[10px] text-zinc-300"
+          >
+            {project.metadata.width}×{project.metadata.height}
+          </span>
+          <button
+            type="button"
+            data-testid="canvas-edge-toggle"
+            onClick={() => setEdgeToEdge((v) => !v)}
+            title="Toggle zero-margin full-canvas workspace vs padded frame"
+            className={`px-2 py-0.5 rounded border transition flex items-center gap-1 ${
+              edgeToEdge
+                ? "bg-emerald-500/15 border-emerald-400/50 text-emerald-200"
+                : "bg-[#1a1a2c] border-white/[0.06] text-zinc-400 hover:text-zinc-200"
+            }`}
+          >
+            <RectangleHorizontal className="w-3 h-3" />
+            <span>{edgeToEdge ? "Full Edge" : "Framed"}</span>
+          </button>
+          {bgOverlays.length > 0 && (
+            <button
+              type="button"
+              data-testid="canvas-detach-bg-btn"
+              onClick={() => {
+                const bgIds = new Set(bgOverlays.map((b) => b.id));
+                onChangeOverlays(
+                  project.overlays.map((item) =>
+                    bgIds.has(item.id)
+                      ? { ...item, is_background: false, fit_mode: "contain", width: 42 }
+                      : item
+                  )
+                );
+              }}
+              title="Detach background image back to floating overlay"
+              className="px-2 py-0.5 rounded border border-amber-400/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25 flex items-center gap-1"
+            >
+              <ImageIcon className="w-3 h-3" />
+              <span>Detach BG</span>
+            </button>
+          )}
+        </div>
+      </div>
+
       {/* Multi-select / Group Floating Toolbar Strip when 2+ items or a group is selected */}
       {(selectedItems.length > 1 || anyGrouped) && (
         <div
@@ -960,12 +1188,22 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
         </div>
       )}
 
-      {/* Video Frame Canvas */}
-      <div className="flex-1 min-h-0 px-5 pt-3 pb-2 flex items-center justify-center">
+      {/* Video Frame Canvas (Zero-Margin Edge-to-Edge Container) */}
+      <div
+        data-testid="canvas-stage-wrapper"
+        style={{ containerType: "size" }}
+        className={`flex-1 min-h-0 flex items-center justify-center overflow-hidden ${
+          edgeToEdge ? "p-0" : "px-5 pt-3 pb-2"
+        }`}
+      >
         <div
           ref={stageRef}
           data-testid="video-preview-stage"
-          style={{ aspectRatio }}
+          style={{
+            aspectRatio,
+            width: `min(100cqw, calc(100cqh * ${aspectRatioNum}))`,
+            height: "auto",
+          }}
           onPointerDown={(e) => {
             setCaptionSelectedOnCanvas(false);
             if (!e.shiftKey && !e.ctrlKey) {
@@ -1014,7 +1252,11 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
               setActiveStroke(null);
             }
           }}
-          className={`relative max-h-full max-w-full w-auto h-full rounded-md overflow-hidden bg-[#08090c] border border-white/[0.06] shadow-2xl flex items-center justify-center ${
+          className={`relative max-h-full max-w-full overflow-hidden bg-[#08090c] ${
+            edgeToEdge
+              ? "rounded-none border-0 shadow-none"
+              : "rounded-md border border-white/[0.06] shadow-2xl"
+          } flex items-center justify-center ${
             isDrawMode
               ? "cursor-crosshair"
               : toolMode === "hand" || zoom > 1.02
@@ -1063,77 +1305,171 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
             }}
             className={`relative w-full h-full transition-transform duration-75 ${activeTx?.cssClass ?? ""} ${activeFxCssClass}`}
           >
-            {!hasMainClip ? (
-              <div className="w-full h-full flex flex-col items-center justify-center bg-[#0b0d12] p-6 text-center">
-                <div className="px-2.5 py-0.5 rounded-full bg-white/5 border border-white/10 text-[10px] font-mono text-sky-300 mb-2">
-                  {project.metadata.width} × {project.metadata.height}
-                </div>
-                <div className="text-sm font-semibold text-zinc-200">
-                  Blank Timeline Ready
-                </div>
-                <p className="text-xs text-zinc-500 mt-1 max-w-xs">
-                  Upload a video from the top bar or click{" "}
-                  <strong className="text-zinc-300">+5s Slide</strong> on the timeline to start building.
-                </p>
+            {/* Full-Canvas Cover Background Image Layer (Aspect-preserved, never stretched) */}
+            {bgOverlays.map((bgOv) => (
+              <div
+                key={`bg-${bgOv.id}`}
+                data-testid={`canvas-bg-overlay-${bgOv.id}`}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onSelectItem({ kind: "overlay", id: bgOv.id }, false);
+                  setContextMenu({
+                    clientX: e.clientX,
+                    clientY: e.clientY,
+                    target: { kind: "overlay", id: bgOv.id },
+                  });
+                }}
+                onPointerDown={(e) => {
+                  if (isDrawMode || e.button === 2) return;
+                  e.stopPropagation();
+                  onSelectItem({ kind: "overlay", id: bgOv.id }, false);
+                }}
+                style={{ opacity: bgOv.opacity }}
+                className="absolute inset-0 z-0 overflow-hidden"
+                title="Canvas Background (Cover) • Right-click to Detach or Remove"
+              >
+                <img
+                  src={
+                    bgOv.localUrl ||
+                    `/api/media/uploads/${encodeURIComponent(bgOv.filename)}`
+                  }
+                  alt={bgOv.label}
+                  className="w-full h-full object-cover pointer-events-none select-none"
+                />
               </div>
+            ))}
+
+            {!hasMainClip ? (
+              bgOverlays.length === 0 ? (
+                <div className="w-full h-full flex flex-col items-center justify-center bg-[#0b0d12] p-6 text-center">
+                  <div className="px-2.5 py-0.5 rounded-full bg-white/5 border border-white/10 text-[10px] font-mono text-sky-300 mb-2">
+                    {project.metadata.width} × {project.metadata.height}
+                  </div>
+                  <div className="text-sm font-semibold text-zinc-200">
+                    Blank Timeline Ready
+                  </div>
+                  <p className="text-xs text-zinc-500 mt-1 max-w-xs">
+                    Upload a video from the top bar or click{" "}
+                    <strong className="text-zinc-300">+5s Slide</strong> on the timeline to start building.
+                  </p>
+                </div>
+              ) : null
             ) : videoSrc ? (
-              <video
-                ref={videoRef}
-                src={videoSrc}
-                muted={muted}
-                playsInline
-                onLoadedMetadata={(e) => {
-                  const v = e.currentTarget;
-                  if (onDetectedDuration && v.duration) {
-                    onDetectedDuration(
-                      Number(v.duration.toFixed(3)),
-                      v.videoWidth || 1920,
-                      v.videoHeight || 1080
-                    );
-                  }
-                  if (isPlaying && v.paused) {
-                    v.play().catch(() => onPlayingChange(false));
-                  }
-                }}
-                onCanPlay={(e) => {
-                  const v = e.currentTarget;
-                  if (isPlaying && v.paused) {
-                    v.play().catch(() => onPlayingChange(false));
-                  }
-                }}
-                onTimeUpdate={(e) => {
-                  const clipStart = activeClip?.start ?? 0;
-                  const t = clipStart + e.currentTarget.currentTime;
-                  if (loopTrim && trimEnd > project.trim_start && t >= trimEnd) {
-                    e.currentTarget.currentTime = Math.max(0, project.trim_start - clipStart);
-                    onTimeUpdate(project.trim_start);
-                  } else {
-                    onTimeUpdate(t);
-                  }
-                }}
-                onEnded={() => {
-                  if (activeClip) {
-                    const clipEnd = activeClip.start + activeClip.duration;
-                    if (clipEnd < trimEnd - 0.05) {
-                      onTimeUpdate(clipEnd);
+              <>
+                <div
+                  data-testid="canvas-post-video-bg"
+                  style={{ backgroundColor: activeClip?.bg_color || "#0b0d12" }}
+                  className="absolute inset-0 z-0"
+                />
+                <video
+                  ref={videoRef}
+                  src={videoSrc}
+                  muted={muted}
+                  playsInline
+                  onLoadedMetadata={(e) => {
+                    const v = e.currentTarget;
+                    if (v.duration && Number.isFinite(v.duration)) {
+                      setVidNativeDur(v.duration);
+                    }
+                    if (onDetectedDuration && v.duration) {
+                      onDetectedDuration(
+                        Number(v.duration.toFixed(3)),
+                        v.videoWidth || 1920,
+                        v.videoHeight || 1080
+                      );
+                    }
+                    if (isPlaying && v.paused && videoStillActive) {
+                      v.play().catch(() => onPlayingChange(false));
+                    }
+                  }}
+                  onCanPlay={(e) => {
+                    const v = e.currentTarget;
+                    if (isPlaying && v.paused && videoStillActive) {
+                      v.play().catch(() => onPlayingChange(false));
+                    }
+                  }}
+                  onSeeked={() => {
+                    suppressSeekUpdateRef.current = false;
+                  }}
+                  onTimeUpdate={(e) => {
+                    const v = e.currentTarget;
+                    if (!isPlaying || v.seeking || suppressSeekUpdateRef.current || !videoStillActive)
+                      return;
+                    const clipStart = activeClip?.start ?? 0;
+                    const t = clipStart + v.currentTime;
+                    if (loopTrim && trimEnd > project.trim_start && t >= trimEnd) {
+                      const startFloor = project.trim_start || 0;
+                      suppressSeekUpdateRef.current = true;
+                      v.currentTime = Math.max(0, startFloor - clipStart);
+                      playheadRef.current = startFloor;
+                      lastPlayEmitRef.current = startFloor;
+                      onTimeUpdate(startFloor);
                       return;
                     }
-                  }
-                  if (loopTrim) {
-                    const startFloor = project.trim_start || 0;
-                    const clipStart = activeClip?.start ?? 0;
-                    if (videoRef.current) {
-                      videoRef.current.currentTime = Math.max(0, startFloor - clipStart);
-                      videoRef.current.play().catch(() => onPlayingChange(false));
+                    if (t < lastPlayEmitRef.current - 0.08) return;
+                    playheadRef.current = t;
+                    lastPlayEmitRef.current = t;
+                    onTimeUpdate(t);
+                  }}
+                  onEnded={() => {
+                    if (activeClip) {
+                      const clipEnd = activeClip.start + activeClip.duration;
+                      const vidEndTimeline =
+                        activeClip.start + (videoRef.current?.duration || activeClip.duration);
+                      // If user set clip timing (e.g. 15s) longer than the video (e.g. 10s), continue showing canvas background color until clipEnd/trimEnd
+                      if (vidEndTimeline < Math.min(clipEnd, trimEnd) - 0.05) {
+                        const nextAfter = vidEndTimeline + 0.02;
+                        playheadRef.current = nextAfter;
+                        lastPlayEmitRef.current = nextAfter;
+                        onTimeUpdate(nextAfter);
+                        return;
+                      }
+                      if (clipEnd < trimEnd - 0.05) {
+                        playheadRef.current = clipEnd;
+                        lastPlayEmitRef.current = clipEnd;
+                        onTimeUpdate(clipEnd);
+                        return;
+                      }
                     }
-                    onTimeUpdate(startFloor);
-                    return;
-                  }
-                  onPlayingChange(false);
-                }}
-                className="w-full h-full object-contain"
-              />
-            ) : (
+                    if (loopTrim) {
+                      const startFloor = project.trim_start || 0;
+                      const clipStart = activeClip?.start ?? 0;
+                      if (videoRef.current) {
+                        suppressSeekUpdateRef.current = true;
+                        videoRef.current.currentTime = Math.max(0, startFloor - clipStart);
+                        videoRef.current.play().catch(() => onPlayingChange(false));
+                      }
+                      playheadRef.current = startFloor;
+                      lastPlayEmitRef.current = startFloor;
+                      onTimeUpdate(startFloor);
+                      return;
+                    }
+                    onPlayingChange(false);
+                  }}
+                  className={`relative z-[1] w-full h-full object-contain transition-opacity duration-150 ${
+                    videoStillActive ? "opacity-100" : "opacity-0 pointer-events-none"
+                  }`}
+                />
+              </>
+            ) : activeClip?.sample_scene ? (
+              <>
+                <div
+                  data-testid="canvas-post-video-bg"
+                  style={{ backgroundColor: activeClip?.bg_color || "#0b0d12" }}
+                  className="absolute inset-0 z-0"
+                />
+                {videoStillActive && (
+                  <canvas
+                    ref={sampleCanvasRef}
+                    data-testid="sample-video-canvas"
+                    width={960}
+                    height={540}
+                    className="relative z-[1] w-full h-full object-contain"
+                  />
+                )}
+              </>
+            ) : bgOverlays.length === 0 ? (
               <div
                 style={{
                   backgroundColor: activeClip?.bg_color || "#141822",
@@ -1154,7 +1490,7 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
                   {formatTimecode(currentTime)}
                 </div>
               </div>
-            )}
+            ) : null}
 
             {/* Watermark Removal Cut Boxes locked to video coordinates */}
             {project.watermark_removals
@@ -1247,7 +1583,7 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
           })()}
 
           {/* Overlays Layer (Right-Click Position + Multi-Select + Corner/Angle Handles) */}
-          {visibleOverlays.map((ov) => {
+          {fgOverlays.map((ov) => {
             if (ov.kind === "vignette") {
               return (
                 <div
@@ -1282,8 +1618,7 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
                   <img
                     src={ov.localUrl || `/api/media/uploads/${encodeURIComponent(ov.filename)}`}
                     alt={ov.label}
-                    style={{ width: `${ov.width * 3.5}px` }}
-                    className="rounded shadow-lg pointer-events-none"
+                    className="w-full h-auto object-contain rounded shadow-lg pointer-events-none select-none block"
                   />
                 );
               }
@@ -1612,11 +1947,14 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
                 style={{
                   left: `${ov.x}%`,
                   top: `${ov.y}%`,
+                  width: ov.kind === "image" ? `${ov.width}%` : undefined,
                   opacity: ov.opacity,
                   transform: `translate(-50%, -50%) rotate(${rot}deg)`,
                 }}
-                title="Drag to move • Shift+Click to multi-select • Right-click for Position & Group"
-                className={`absolute z-20 cursor-move select-none p-1 ${
+                title="Drag to move • Shift+Click to multi-select • Right-click for Background / Position"
+                className={`absolute z-20 cursor-move select-none ${
+                  ov.kind === "image" ? "p-0" : "p-1"
+                } ${
                   isSel
                     ? ov.group_id
                       ? "border border-dashed border-violet-400 rounded"
@@ -2123,6 +2461,80 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
               </button>
             )}
           </div>
+
+          {/* Image Overlay Fullscreen / Canvas Background Actions */}
+          {contextMenu.target.kind === "overlay" &&
+            (() => {
+              const targetId = contextMenu.target.id;
+              const targetOv = project.overlays.find((o) => o.id === targetId);
+              if (!targetOv || targetOv.kind !== "image") return null;
+              const isBg = Boolean(targetOv.is_background);
+              return (
+                <div className="border-t border-white/[0.07] pt-2 space-y-1">
+                  <button
+                    type="button"
+                    data-testid="ctx-set-bg-btn"
+                    onClick={() => {
+                      onChangeOverlays(
+                        project.overlays.map((item) => {
+                          if (item.id === targetId) {
+                            const nextBg = !isBg;
+                            return {
+                              ...item,
+                              is_background: nextBg,
+                              fit_mode: nextBg ? "cover" : "contain",
+                              x: 50,
+                              y: 50,
+                              rotation: 0,
+                              width: nextBg ? 100 : Math.min(80, Math.max(30, item.width || 45)),
+                            };
+                          }
+                          if (!isBg && item.kind === "image" && item.is_background) {
+                            return { ...item, is_background: false, fit_mode: "contain" };
+                          }
+                          return item;
+                        })
+                      );
+                      setContextMenu(null);
+                    }}
+                    className={`w-full px-2 py-1.5 rounded-lg text-left text-[11px] flex items-center gap-2 ${
+                      isBg
+                        ? "bg-amber-500/20 text-amber-200 hover:bg-amber-500/30"
+                        : "bg-[#6c5ce7]/20 text-white hover:bg-[#6c5ce7]/35"
+                    }`}
+                  >
+                    <ImageIcon className="w-3.5 h-3.5 text-sky-300" />
+                    {isBg ? "Detach from Background" : "Set as Canvas Background"}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="ctx-fit-full-btn"
+                    onClick={() => {
+                      onChangeOverlays(
+                        project.overlays.map((item) =>
+                          item.id === targetId
+                            ? {
+                                ...item,
+                                is_background: false,
+                                fit_mode: "contain",
+                                x: 50,
+                                y: 50,
+                                width: 100,
+                                rotation: 0,
+                              }
+                            : item
+                        )
+                      );
+                      setContextMenu(null);
+                    }}
+                    className="w-full px-2 py-1.5 rounded-lg hover:bg-white/5 text-left text-[11px] text-zinc-200 flex items-center gap-2"
+                  >
+                    <Expand className="w-3.5 h-3.5 text-emerald-300" />
+                    Fit Full Screen (100%)
+                  </button>
+                </div>
+              );
+            })()}
 
           {/* Layering + Duplicate / Delete */}
           <div className="border-t border-white/[0.07] pt-2 grid grid-cols-2 gap-1 text-[10px]">

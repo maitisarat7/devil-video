@@ -10,6 +10,7 @@ export interface CaptionSegment {
   pos_x?: number | null;
   pos_y?: number | null;
   rotation?: number | null;
+  animation?: string | null;
   group_id?: string | null;
 }
 
@@ -128,6 +129,8 @@ export interface OverlayItem {
   shadow_enabled?: boolean;
   shadow_color?: string;
   animation?: string;
+  is_background?: boolean;
+  fit_mode?: "contain" | "cover";
   start: number;
   end: number;
   group_id?: string | null;
@@ -177,6 +180,8 @@ export interface VideoClipItem {
   localUrl?: string;
   start: number;
   duration: number;
+  source_duration?: number;
+  sample_scene?: string;
   bg_color?: string;
   transition?: string;
   transition_duration?: number;
@@ -277,9 +282,15 @@ export interface ExportResult {
 export interface MediaLibraryItem {
   id: string;
   kind: "video" | "image" | "audio";
+  category?: "video" | "photo" | "music" | "sfx";
   name: string;
   duration: number;
+  source_duration?: number;
+  sample_scene?: string;
+  sfx_id?: string;
+  music_id?: string;
   url?: string;
+  thumbnailUrl?: string;
   filename?: string;
   bg_color?: string;
   gradient?: string;

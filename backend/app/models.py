@@ -117,6 +117,8 @@ class OverlayItem(BaseModel):
     shadow_enabled: Optional[bool] = None
     shadow_color: Optional[str] = None
     animation: Optional[str] = None
+    is_background: Optional[bool] = None
+    fit_mode: Optional[Literal["contain", "cover"]] = None
     start: float = Field(default=0.0, ge=0.0)
     end: float = Field(default=12.0, ge=0.1)
     group_id: Optional[str] = None
@@ -164,6 +166,8 @@ class VideoClipItem(BaseModel):
     filename: str = ""
     start: float = Field(default=0.0, ge=0.0)
     duration: float = Field(default=5.0, ge=0.2)
+    source_duration: Optional[float] = Field(default=None, ge=0.0)
+    sample_scene: Optional[str] = None
     bg_color: str = "#161b26"
     transition: str = "none"
     transition_duration: float = Field(default=0.6, ge=0.2, le=3.0)

@@ -217,6 +217,12 @@ export async function fetchMyAuthStatus(): Promise<AuthSessionStatusResponse> {
   return apiFetch<AuthSessionStatusResponse>("/api/auth/me");
 }
 
+export async function claimAdminAccess(): Promise<UserProfile> {
+  return apiFetch<UserProfile>("/api/auth/claim-admin", {
+    method: "POST",
+  });
+}
+
 export async function fetchAdminOverview(): Promise<AdminOverviewResponse> {
   return apiFetch<AdminOverviewResponse>("/api/admin/overview");
 }
