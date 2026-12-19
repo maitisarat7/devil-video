@@ -42,6 +42,12 @@ import type {
 } from "../types/studio";
 import { formatTimecode, hexToRgba } from "../utils/time";
 import { drawAnimatedSampleScene } from "../utils/sampleMediaGen";
+import {
+  evaluateOverlayKeyframes,
+  getClipSourceTime,
+  getClipSpeedAt,
+  getClipTimelineTime,
+} from "../utils/timelineAnimation";
 import type { SelectedTimelineItem } from "./BottomTimeline";
 import type { StudioTab } from "./LeftRail";
 
@@ -298,6 +304,7 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
   onChangeBrandWatermark,
 }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const overlayVideoRefs = useRef(new Map<string, HTMLVideoElement>());
   const sampleCanvasRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const [vidNativeDur, setVidNativeDur] = useState<number | null>(null);
@@ -344,6 +351,7 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
 
   const videoSrc = useMemo(() => {
     if (activeClip) {
+      if (activeClip.source_url) return activeClip.source_url;
       if (activeClip.localUrl) return activeClip.localUrl;
       if (activeClip.filename) {
         return `/api/media/uploads/${encodeURIComponent(activeClip.filename)}`;
@@ -387,7 +395,12 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
     : activeClip?.sample_scene
     ? activeClip.source_duration ?? activeClip.duration
     : 0;
-  const clipLocalSec = activeClip ? Math.max(0, currentTime - activeClip.start) : currentTime;
+  const clipTimelineSec = activeClip
+    ? Math.max(0, currentTime - activeClip.start)
+    : currentTime;
+  const clipLocalSec = activeClip
+    ? getClipSourceTime(activeClip, clipTimelineSec)
+    : currentTime;
   const videoStillActive = Boolean(
     (videoSrc || activeClip?.sample_scene) &&
       clipLocalSec < Math.max(0.05, effectiveSourceDur) - 0.04
@@ -416,8 +429,11 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
       const endCeil = trimEnd || project.metadata.duration || vid.duration || 5;
       if (currentTime >= endCeil - 0.05 || currentTime < startFloor) {
         const clipStart = activeClip?.start ?? 0;
+        const sourceTime = activeClip
+          ? getClipSourceTime(activeClip, Math.max(0, startFloor - clipStart))
+          : Math.max(0, startFloor - clipStart);
         suppressSeekUpdateRef.current = true;
-        vid.currentTime = Math.max(0, startFloor - clipStart);
+        vid.currentTime = sourceTime;
         playheadRef.current = startFloor;
         lastPlayEmitRef.current = startFloor;
         onTimeUpdate(startFloor);
@@ -440,7 +456,13 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
     prevClipIdRef.current = clipId;
 
     const clipStart = activeClip?.start ?? 0;
-    const relTime = Math.max(0, currentTime - clipStart);
+    const timelineRelTime = Math.max(0, currentTime - clipStart);
+    const relTime = activeClip
+      ? getClipSourceTime(activeClip, timelineRelTime)
+      : timelineRelTime;
+    vid.playbackRate = activeClip
+      ? getClipSpeedAt(activeClip, timelineRelTime)
+      : 1;
     const maxVid = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : Infinity;
     const threshold = isPlaying ? (clipSwitched ? 0.12 : 0.65) : 0.04;
 
@@ -455,6 +477,29 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
       }
     }
   }, [currentTime, isPlaying, videoSrc, activeClip]);
+
+  useEffect(() => {
+    for (const overlay of project.overlays) {
+      if (overlay.kind !== "video") continue;
+      const video = overlayVideoRefs.current.get(overlay.id);
+      if (!video) continue;
+
+      if (currentTime < overlay.start || currentTime > overlay.end) {
+        video.pause();
+        continue;
+      }
+
+      const overlayTime = currentTime - overlay.start;
+      if (Math.abs(video.currentTime - overlayTime) > (isPlaying ? 0.3 : 0.04)) {
+        video.currentTime = overlayTime;
+      }
+      if (isPlaying) {
+        video.play().catch(() => undefined);
+      } else {
+        video.pause();
+      }
+    }
+  }, [currentTime, isPlaying, project.overlays]);
 
   useEffect(() => {
     if ((videoSrc && videoStillActive) || !isPlaying) return;
@@ -898,11 +943,11 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
       : "16 / 9";
 
   const bgOverlays = visibleOverlays.filter(
-    (ov) => ov.kind === "image" && Boolean(ov.is_background)
+    (ov) =>
+      (ov.kind === "image" || ov.kind === "video") &&
+      Boolean(ov.is_background)
   );
-  const fgOverlays = visibleOverlays.filter(
-    (ov) => !(ov.kind === "image" && Boolean(ov.is_background))
-  );
+  const fgOverlays = visibleOverlays;
   const activeCanvasPresetId =
     CANVAS_SIZE_PRESETS.find(
       (p) =>
@@ -1305,41 +1350,6 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
             }}
             className={`relative w-full h-full transition-transform duration-75 ${activeTx?.cssClass ?? ""} ${activeFxCssClass}`}
           >
-            {/* Full-Canvas Cover Background Image Layer (Aspect-preserved, never stretched) */}
-            {bgOverlays.map((bgOv) => (
-              <div
-                key={`bg-${bgOv.id}`}
-                data-testid={`canvas-bg-overlay-${bgOv.id}`}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  onSelectItem({ kind: "overlay", id: bgOv.id }, false);
-                  setContextMenu({
-                    clientX: e.clientX,
-                    clientY: e.clientY,
-                    target: { kind: "overlay", id: bgOv.id },
-                  });
-                }}
-                onPointerDown={(e) => {
-                  if (isDrawMode || e.button === 2) return;
-                  e.stopPropagation();
-                  onSelectItem({ kind: "overlay", id: bgOv.id }, false);
-                }}
-                style={{ opacity: bgOv.opacity }}
-                className="absolute inset-0 z-0 overflow-hidden"
-                title="Canvas Background (Cover) • Right-click to Detach or Remove"
-              >
-                <img
-                  src={
-                    bgOv.localUrl ||
-                    `/api/media/uploads/${encodeURIComponent(bgOv.filename)}`
-                  }
-                  alt={bgOv.label}
-                  className="w-full h-full object-cover pointer-events-none select-none"
-                />
-              </div>
-            ))}
-
             {!hasMainClip ? (
               bgOverlays.length === 0 ? (
                 <div className="w-full h-full flex flex-col items-center justify-center bg-[#0b0d12] p-6 text-center">
@@ -1397,11 +1407,16 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
                     if (!isPlaying || v.seeking || suppressSeekUpdateRef.current || !videoStillActive)
                       return;
                     const clipStart = activeClip?.start ?? 0;
-                    const t = clipStart + v.currentTime;
+                    const clipOffset = activeClip
+                      ? getClipTimelineTime(activeClip, v.currentTime)
+                      : v.currentTime;
+                    const t = clipStart + clipOffset;
                     if (loopTrim && trimEnd > project.trim_start && t >= trimEnd) {
                       const startFloor = project.trim_start || 0;
                       suppressSeekUpdateRef.current = true;
-                      v.currentTime = Math.max(0, startFloor - clipStart);
+                      v.currentTime = activeClip
+                        ? getClipSourceTime(activeClip, Math.max(0, startFloor - clipStart))
+                        : Math.max(0, startFloor - clipStart);
                       playheadRef.current = startFloor;
                       lastPlayEmitRef.current = startFloor;
                       onTimeUpdate(startFloor);
@@ -1415,8 +1430,9 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
                   onEnded={() => {
                     if (activeClip) {
                       const clipEnd = activeClip.start + activeClip.duration;
+                      const sourceEnd = videoRef.current?.duration || activeClip.duration;
                       const vidEndTimeline =
-                        activeClip.start + (videoRef.current?.duration || activeClip.duration);
+                        activeClip.start + getClipTimelineTime(activeClip, sourceEnd);
                       // If user set clip timing (e.g. 15s) longer than the video (e.g. 10s), continue showing canvas background color until clipEnd/trimEnd
                       if (vidEndTimeline < Math.min(clipEnd, trimEnd) - 0.05) {
                         const nextAfter = vidEndTimeline + 0.02;
@@ -1437,7 +1453,9 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
                       const clipStart = activeClip?.start ?? 0;
                       if (videoRef.current) {
                         suppressSeekUpdateRef.current = true;
-                        videoRef.current.currentTime = Math.max(0, startFloor - clipStart);
+                        videoRef.current.currentTime = activeClip
+                          ? getClipSourceTime(activeClip, Math.max(0, startFloor - clipStart))
+                          : Math.max(0, startFloor - clipStart);
                         videoRef.current.play().catch(() => onPlayingChange(false));
                       }
                       playheadRef.current = startFloor;
@@ -1583,7 +1601,12 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
           })()}
 
           {/* Overlays Layer (Right-Click Position + Multi-Select + Corner/Angle Handles) */}
-          {fgOverlays.map((ov) => {
+          {fgOverlays.map((rawOverlay) => {
+            const motion = evaluateOverlayKeyframes(
+              rawOverlay,
+              currentTime - rawOverlay.start
+            );
+            const ov = { ...rawOverlay, ...motion };
             if (ov.kind === "vignette") {
               return (
                 <div
@@ -1618,6 +1641,21 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
                   <img
                     src={ov.localUrl || `/api/media/uploads/${encodeURIComponent(ov.filename)}`}
                     alt={ov.label}
+                    className="w-full h-auto object-contain rounded shadow-lg pointer-events-none select-none block"
+                  />
+                );
+              }
+              if (ov.kind === "video" && (ov.localUrl || ov.filename)) {
+                return (
+                  <video
+                    ref={(element) => {
+                      if (element) overlayVideoRefs.current.set(ov.id, element);
+                      else overlayVideoRefs.current.delete(ov.id);
+                    }}
+                    src={ov.localUrl || `/api/media/uploads/${encodeURIComponent(ov.filename)}`}
+                    muted
+                    loop
+                    playsInline
                     className="w-full h-auto object-contain rounded shadow-lg pointer-events-none select-none block"
                   />
                 );
@@ -1947,13 +1985,13 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
                 style={{
                   left: `${ov.x}%`,
                   top: `${ov.y}%`,
-                  width: ov.kind === "image" ? `${ov.width}%` : undefined,
+                  width: ov.kind === "image" || ov.kind === "video" ? `${ov.width}%` : undefined,
                   opacity: ov.opacity,
                   transform: `translate(-50%, -50%) rotate(${rot}deg)`,
                 }}
                 title="Drag to move • Shift+Click to multi-select • Right-click for Background / Position"
                 className={`absolute z-20 cursor-move select-none ${
-                  ov.kind === "image" ? "p-0" : "p-1"
+                  ov.kind === "image" || ov.kind === "video" ? "p-0" : "p-1"
                 } ${
                   isSel
                     ? ov.group_id
@@ -2467,7 +2505,7 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
             (() => {
               const targetId = contextMenu.target.id;
               const targetOv = project.overlays.find((o) => o.id === targetId);
-              if (!targetOv || targetOv.kind !== "image") return null;
+              if (!targetOv || (targetOv.kind !== "image" && targetOv.kind !== "video")) return null;
               const isBg = Boolean(targetOv.is_background);
               return (
                 <div className="border-t border-white/[0.07] pt-2 space-y-1">
@@ -2489,7 +2527,7 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
                               width: nextBg ? 100 : Math.min(80, Math.max(30, item.width || 45)),
                             };
                           }
-                          if (!isBg && item.kind === "image" && item.is_background) {
+                          if (!isBg && (item.kind === "image" || item.kind === "video") && item.is_background) {
                             return { ...item, is_background: false, fit_mode: "contain" };
                           }
                           return item;

@@ -3,17 +3,17 @@ import {
   ArrowLeftRight,
   Film,
   Music,
-  Plus,
   Settings,
   Shapes,
   Sparkles,
   Star,
   Type,
+  Video,
 } from "lucide-react";
 
 export type StudioTab =
   | "uploads"
-  | "templates"
+  | "stock"
   | "canvas"
   | "text"
   | "style"
@@ -31,7 +31,6 @@ interface LeftRailProps {
   activeTab: StudioTab;
   inspectorOpen: boolean;
   onSelectTab: (tab: StudioTab) => void;
-  onQuickUpload: () => void;
 }
 
 const RAIL_GROUPS: Array<{
@@ -40,7 +39,8 @@ const RAIL_GROUPS: Array<{
   label: string;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
-  { id: "uploads", matchTabs: ["uploads", "templates"], label: "Media", icon: Film },
+  { id: "uploads", matchTabs: ["uploads"], label: "Media", icon: Film },
+  { id: "stock", matchTabs: ["stock"], label: "Stock", icon: Video },
   { id: "music", matchTabs: ["music", "voiceover"], label: "Audio", icon: Music },
   { id: "text", matchTabs: ["text", "subtitles", "style"], label: "Text", icon: Type },
   { id: "overlays", matchTabs: ["overlays"], label: "Stickers", icon: Star },
@@ -54,22 +54,12 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   activeTab,
   inspectorOpen,
   onSelectTab,
-  onQuickUpload,
 }) => {
   return (
     <nav
       data-testid="left-rail"
       className="w-[68px] shrink-0 border-r border-[#25253d] bg-[#12121f] flex flex-col items-center py-2.5 gap-1.5 select-none overflow-y-auto"
     >
-      <button
-        type="button"
-        onClick={onQuickUpload}
-        title="Import media file"
-        className="w-9 h-9 shrink-0 rounded-xl bg-[#1d1d33] hover:bg-[#6c5ce7]/25 border border-[#2f2f52] text-zinc-200 flex items-center justify-center mb-1 transition shadow"
-      >
-        <Plus className="w-4 h-4 text-[#a29bfe]" />
-      </button>
-
       <div className="flex flex-col items-center gap-1 w-full px-1.5">
         {RAIL_GROUPS.map(({ id, matchTabs, label, icon: Icon }) => {
           const isActive = inspectorOpen && matchTabs.includes(activeTab);

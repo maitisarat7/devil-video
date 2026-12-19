@@ -167,7 +167,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
             </div>
             <div>
               <h2 className="text-sm font-semibold text-white">
-                Admin Dashboard (Supabase + Cloudflare R2)
+                Admin Dashboard (Database + Media Storage)
               </h2>
               <p className="text-[11px] text-zinc-400">
                 Manage user roles, ban status, 500 MB storage quotas &amp; R2 media cleanup

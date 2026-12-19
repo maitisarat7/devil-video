@@ -1,4 +1,3 @@
-import { getAccessToken } from "../lib/supabase";
 import type {
   AdminOverviewResponse,
   AuthSessionStatusResponse,
@@ -8,18 +7,16 @@ import type {
   FeatureFlagsConfig,
   MediaAssetRecord,
   Project,
+  ProjectHistoryEntry,
   ProjectSummary,
+  StockVideosResponse,
   UserProfile,
   WhisperModelSize,
 } from "../types/studio";
 
 async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
-  const token = await getAccessToken();
   const headers = new Headers(init?.headers || {});
-  if (token && !headers.has("Authorization")) {
-    headers.set("Authorization", `Bearer ${token}`);
-  }
-  const response = await fetch(url, { ...init, headers });
+  const response = await fetch(url, { ...init, headers, credentials: "include" });
   if (!response.ok) {
     let detail = `Request failed (${response.status})`;
     try {
@@ -41,6 +38,19 @@ export async function fetchProjects(): Promise<ProjectSummary[]> {
   return apiFetch<ProjectSummary[]>("/api/projects");
 }
 
+export async function fetchStockVideos(
+  query: string,
+  page = 1,
+  perPage = 12
+): Promise<StockVideosResponse> {
+  const params = new URLSearchParams({
+    q: query,
+    page: String(page),
+    per_page: String(perPage),
+  });
+  return apiFetch<StockVideosResponse>(`/api/stock-videos?${params.toString()}`);
+}
+
 export async function fetchProject(projectId: string): Promise<Project> {
   return apiFetch<Project>(`/api/projects/${encodeURIComponent(projectId)}`);
 }
@@ -48,6 +58,7 @@ export async function fetchProject(projectId: string): Promise<Project> {
 export async function uploadProjectVideo(file: File): Promise<Project> {
   const formData = new FormData();
   formData.append("file", file);
+  formData.append("original_name", file.webkitRelativePath || file.name);
   return apiFetch<Project>("/api/projects/upload", {
     method: "POST",
     body: formData,
@@ -111,6 +122,7 @@ export async function uploadProjectAsset(
 ): Promise<{ filename: string; url: string; duration: number }> {
   const formData = new FormData();
   formData.append("file", file);
+  formData.append("original_name", file.webkitRelativePath || file.name);
   return apiFetch<{ filename: string; url: string; duration: number }>(
     `/api/projects/${encodeURIComponent(projectId)}/asset`,
     { method: "POST", body: formData }
@@ -215,6 +227,49 @@ export async function exportProjectMp4(
 
 export async function fetchMyAuthStatus(): Promise<AuthSessionStatusResponse> {
   return apiFetch<AuthSessionStatusResponse>("/api/auth/me");
+}
+
+export async function registerWithPassword(email: string, password: string): Promise<UserProfile> {
+  return apiFetch<UserProfile>("/api/auth/register", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password }),
+  });
+}
+
+export async function loginWithPassword(email: string, password: string): Promise<UserProfile> {
+  return apiFetch<UserProfile>("/api/auth/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password }),
+  });
+}
+
+export async function logout(): Promise<void> {
+  await apiFetch<{ logged_out: boolean }>("/api/auth/logout", { method: "POST" });
+}
+
+export function startGoogleLogin(): void {
+  window.location.assign("/api/auth/google/login");
+}
+
+export async function fetchMyMediaAssets(): Promise<MediaAssetRecord[]> {
+  return apiFetch<MediaAssetRecord[]>("/api/auth/media");
+}
+
+export async function fetchMyProjectHistory(): Promise<ProjectHistoryEntry[]> {
+  return apiFetch<ProjectHistoryEntry[]>("/api/auth/history");
+}
+
+export async function restoreMyProjectHistory(revisionId: string): Promise<Project> {
+  return apiFetch<Project>(
+    `/api/auth/history/${encodeURIComponent(revisionId)}/restore`,
+    { method: "POST" }
+  );
+}
+
+export async function deleteMyAccount(): Promise<{ deleted: boolean }> {
+  return apiFetch<{ deleted: boolean }>("/api/auth/me", { method: "DELETE" });
 }
 
 export async function claimAdminAccess(): Promise<UserProfile> {

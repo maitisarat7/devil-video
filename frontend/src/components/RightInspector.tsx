@@ -51,6 +51,7 @@ import type {
   ExportResult,
   MusicTrackItem,
   OverlayItem,
+  OverlayKeyframe,
   Project,
   ShapeElementItem,
   SubtitlePosition,
@@ -58,9 +59,11 @@ import type {
   TransitionConfig,
   VideoClipItem,
   VideoEffectConfig,
+  SpeedCurvePoint,
   VoiceoverTrackItem,
 } from "../types/studio";
 import { buildSrtContent, formatTimecode } from "../utils/time";
+import { getClipSpeedAt } from "../utils/timelineAnimation";
 import { previewVoiceWithVariety, stopVoicePreview } from "../utils/voicePreview";
 import type { SelectedTimelineItem } from "./BottomTimeline";
 
@@ -75,6 +78,7 @@ export type RightInspectorTab =
 
 interface RightInspectorProps {
   project: Project;
+  currentTime: number;
   activeTab: RightInspectorTab;
   selectedItem: SelectedTimelineItem | null;
   selectedCount: number;
@@ -87,6 +91,7 @@ interface RightInspectorProps {
   lastExport: ExportResult | null;
   onSelectTab: (tab: RightInspectorTab) => void;
   onClearSelection: () => void;
+  onSeek: (time: number) => void;
   onChangeClips: (clips: VideoClipItem[]) => void;
   onChangeCaptions: (captions: CaptionSegment[]) => void;
   onChangeVoiceovers: (voiceovers: VoiceoverTrackItem[]) => void;
@@ -125,6 +130,7 @@ interface RightInspectorProps {
 
 export const RightInspector: React.FC<RightInspectorProps> = ({
   project,
+  currentTime,
   activeTab,
   selectedItem,
   selectedCount,
@@ -137,6 +143,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   lastExport,
   onSelectTab,
   onClearSelection,
+  onSeek,
   onChangeClips,
   onChangeCaptions,
   onChangeVoiceovers,
@@ -1417,6 +1424,37 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
   // Contextual Inspector: Video Clip clicked on Timeline
   if (selectedVideo) {
+    const speedCurve = selectedVideo.speed_curve ?? [];
+    const playheadPosition = Math.max(
+      0,
+      Math.min(1, (currentTime - selectedVideo.start) / Math.max(0.5, selectedVideo.duration))
+    );
+    const updateSpeedCurve = (points: SpeedCurvePoint[]) =>
+      onChangeClips(
+        project.clips.map((clip) =>
+          clip.id === selectedVideo.id ? { ...clip, speed_curve: points } : clip
+        )
+      );
+    const addSpeedPoint = () => {
+      const position = Number(playheadPosition.toFixed(3));
+      const points =
+        speedCurve.length > 0
+          ? [...speedCurve]
+          : [
+              { position: 0, speed: 1 },
+              { position: 1, speed: 1 },
+            ];
+      const match = points.findIndex(
+        (point) => Math.abs(point.position - position) < 0.015
+      );
+      if (match >= 0) {
+        points[match] = { ...points[match], position };
+      } else {
+        points.push({ position, speed: getClipSpeedAt(selectedVideo, currentTime - selectedVideo.start) });
+      }
+      updateSpeedCurve(points.sort((a, b) => a.position - b.position));
+    };
+
     return (
       <aside
         data-testid="right-inspector"
@@ -1518,6 +1556,96 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 />
               </label>
             </div>
+          </div>
+
+          <div className="space-y-2 pb-3 border-b border-[#25253d]">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-zinc-100">Speed Curve</span>
+              <button
+                type="button"
+                onClick={addSpeedPoint}
+                className="rounded bg-[#6c5ce7]/20 px-2 py-1 text-[10px] font-medium text-[#c4bfff] hover:bg-[#6c5ce7]/35"
+              >
+                + Point at playhead
+              </button>
+            </div>
+            <p className="text-[10px] text-zinc-500">
+              Playback speed varies between points across this clip.
+            </p>
+            {(speedCurve.length ? speedCurve : [{ position: 0, speed: 1 }]).map(
+              (point, index) => (
+                <div
+                  key={`${point.position}-${index}`}
+                  className="grid grid-cols-[48px_1fr_34px_18px] items-center gap-1.5 text-[10px]"
+                >
+                  <label className="text-zinc-400">
+                    {Math.round(point.position * 100)}%
+                  </label>
+                  <input
+                    aria-label={`Speed curve point ${index + 1}`}
+                    type="range"
+                    min={0.25}
+                    max={4}
+                    step={0.05}
+                    value={point.speed}
+                    disabled={speedCurve.length === 0}
+                    onChange={(e) => {
+                      const next = [...speedCurve];
+                      next[index] = { ...next[index], speed: Number(e.target.value) };
+                      updateSpeedCurve(next);
+                    }}
+                    className="w-full accent-[#6c5ce7]"
+                  />
+                  <span className="text-right font-mono text-zinc-200">
+                    {point.speed.toFixed(2)}x
+                  </span>
+                  {speedCurve.length > 0 ? (
+                    <button
+                      type="button"
+                      aria-label={`Remove speed point ${index + 1}`}
+                      onClick={() =>
+                        updateSpeedCurve(speedCurve.filter((_, i) => i !== index))
+                      }
+                      className="text-zinc-500 hover:text-rose-400"
+                    >
+                      ×
+                    </button>
+                  ) : (
+                    <span />
+                  )}
+                  {speedCurve.length > 0 && (
+                    <label className="col-span-3 flex items-center gap-2 text-zinc-500">
+                      Position
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.01}
+                        value={point.position}
+                        onChange={(e) => {
+                          const next = [...speedCurve];
+                          next[index] = {
+                            ...next[index],
+                            position: Number(e.target.value),
+                          };
+                          updateSpeedCurve(next.sort((a, b) => a.position - b.position));
+                        }}
+                        className="flex-1 accent-[#6c5ce7]"
+                      />
+                    </label>
+                  )}
+                </div>
+              )
+            )}
+            {speedCurve.length > 0 && (
+              <button
+                type="button"
+                onClick={() => updateSpeedCurve([])}
+                className="text-[10px] text-zinc-500 hover:text-zinc-200"
+              >
+                Reset to 1x
+              </button>
+            )}
           </div>
 
           {/* Manual Clip Duration & Trim Time In / Out */}
@@ -1697,6 +1825,28 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
         )
       );
     };
+    const recordOverlayKeyframe = () => {
+      if (!selectedOverlay) return;
+      const time = Number(
+        Math.max(0, Math.min(selectedOverlay.end - selectedOverlay.start, currentTime - selectedOverlay.start)).toFixed(3)
+      );
+      const snapshot: OverlayKeyframe = {
+        time,
+        x: selectedOverlay.x,
+        y: selectedOverlay.y,
+        width: selectedOverlay.width,
+        opacity: selectedOverlay.opacity,
+        rotation: selectedOverlay.rotation ?? 0,
+      };
+      const frames = [...(selectedOverlay.keyframes ?? [])];
+      if (frames.length === 0 && time > 0.01) {
+        frames.push({ ...snapshot, time: 0 });
+      }
+      const existing = frames.findIndex((frame) => Math.abs(frame.time - time) < 0.03);
+      if (existing >= 0) frames[existing] = snapshot;
+      else frames.push(snapshot);
+      updateOverlay({ keyframes: frames.sort((a, b) => a.time - b.time) });
+    };
 
     const updateElement = (patch: Partial<ShapeElementItem>) => {
       if (!selectedElement) return;
@@ -1806,10 +1956,10 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
         <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-3.5 text-xs">
           {elementSubTab === "settings" && selectedOverlay && (
             <>
-              {selectedOverlay.kind === "image" ? (
+              {selectedOverlay.kind === "image" || selectedOverlay.kind === "video" ? (
                 <>
                   <div className="space-y-1.5">
-                    <div className="text-[11px] font-medium text-zinc-300">Image Label</div>
+                    <div className="text-[11px] font-medium text-zinc-300">Media Label</div>
                     <input
                       data-testid="element-text-input"
                       value={selectedOverlay.label}
@@ -1878,7 +2028,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                                   width: nextBg ? 100 : Math.min(80, Math.max(30, ov.width || 45)),
                                 };
                               }
-                              if (nextBg && ov.kind === "image" && ov.is_background) {
+                              if (nextBg && (ov.kind === "image" || ov.kind === "video") && ov.is_background) {
                                 return { ...ov, is_background: false, fit_mode: "contain" };
                               }
                               return ov;
@@ -2120,6 +2270,66 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   </label>
                 </div>
               </div>
+
+                  <div className="space-y-2 rounded-lg border border-[#2c2c48] bg-[#1a1a2e] p-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-[11px] font-semibold text-zinc-200">
+                          Transform Keyframes
+                        </div>
+                        <div className="text-[10px] text-zinc-500">
+                          Position, size, opacity and rotation
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="overlay-add-keyframe"
+                        onClick={recordOverlayKeyframe}
+                        className="shrink-0 rounded bg-[#6c5ce7] px-2 py-1 text-[10px] font-semibold text-white hover:bg-[#7c6ef7]"
+                      >
+                        + Keyframe
+                      </button>
+                    </div>
+                    {(selectedOverlay.keyframes ?? []).length > 0 ? (
+                      <div className="space-y-1">
+                        {(selectedOverlay.keyframes ?? []).map((frame, index) => (
+                          <div
+                            key={`${frame.time}-${index}`}
+                            className="flex items-center justify-between rounded bg-black/20 px-2 py-1 text-[10px]"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => onSeek(selectedOverlay.start + frame.time)}
+                              className="font-mono text-zinc-200 hover:text-white"
+                            >
+                              {formatTimecode(frame.time)}
+                              <span className="ml-1.5 text-zinc-500">
+                                X {Math.round(frame.x)} · Y {Math.round(frame.y)} · {Math.round(frame.width)}%
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Remove keyframe ${index + 1}`}
+                              onClick={() =>
+                                updateOverlay({
+                                  keyframes: (selectedOverlay.keyframes ?? []).filter(
+                                    (_, frameIndex) => frameIndex !== index
+                                  ),
+                                })
+                              }
+                              className="ml-2 text-zinc-500 hover:text-rose-400"
+                            >
+                              ×
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="text-[10px] text-zinc-500">
+                        Move the playhead and set a keyframe to animate this overlay.
+                      </div>
+                    )}
+                  </div>
                 </>
               )}
 

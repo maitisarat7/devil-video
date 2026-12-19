@@ -16,6 +16,7 @@ import {
   EyeOff,
   FileUp,
   Film,
+  Image as ImageIcon,
   Italic,
   Languages,
   Layers,
@@ -42,6 +43,8 @@ import {
   Wand2,
   ZoomIn,
 } from "lucide-react";
+import { MEDIA_LIBRARY_DRAG_TYPE } from "../types/studio";
+import { StockVideosSidebar } from "./StockVideosSidebar";
 import {
   CANVAS_SIZE_PRESETS,
   CAPTION_ANIMATIONS,
@@ -49,7 +52,6 @@ import {
   FONT_CATALOG,
   FONT_WEIGHT_VARIANTS,
   OVERLAY_BADGE_PRESETS,
-  TEMPLATE_CATALOG,
   TEXT_HEADING_PRESETS,
   VIDEO_EFFECT_PRESETS,
   VIDEO_TRANSITIONS,
@@ -58,7 +60,6 @@ import {
   type ElementLibraryCategory,
   type ElementLibraryPreset,
   type FontWeightId,
-  type StudioTemplate,
   type TextHeadingPreset,
   type VideoEffectPreset,
 } from "../data/catalog";
@@ -76,6 +77,7 @@ import type {
   OverlayItem,
   Project,
   ProjectSummary,
+  StockVideoItem,
   ShapeElementItem,
   SubtitlePosition,
   SubtitleStyle,
@@ -129,7 +131,6 @@ interface InspectorPanelProps {
   onChangeMusicTracks: (tracks: MusicTrackItem[]) => void;
   onChangeWatermarkRemovals: (regions: WatermarkRemovalRegion[]) => void;
   onChangeBrandWatermark: (wm: BrandWatermarkConfig) => void;
-  onApplyTemplate: (template: StudioTemplate, replaceCaptions: boolean) => void;
   onTrimChange: (trimStart: number, trimEnd: number) => void;
   onToggleNormalizeAudio: (normalize: boolean) => void;
   onGenerateCaptions: (
@@ -151,9 +152,12 @@ interface InspectorPanelProps {
   onPreviewTransition: (xfade: string) => void;
   onSelectProject: (projectId: string) => void;
   onUploadFile: (file: File) => void;
-  onImportMediaFile?: (file: File) => void;
+  onImportMediaFiles?: (files: File[]) => void;
+  onImportMediaError?: (message: string) => void;
   mediaLibrary?: MediaLibraryItem[];
   onAddLibraryMediaToTimeline?: (item: MediaLibraryItem) => void;
+  onAddStockVideo: (video: StockVideoItem) => void;
+  onSetMediaAsBackground?: (item: MediaLibraryItem) => void;
   onCreateDemo: () => void;
   onSwitchTab: (tab: StudioTab) => void;
   selectedCutIndex?: number | null;
@@ -239,7 +243,6 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onChangeMusicTracks,
   onChangeWatermarkRemovals,
   onChangeBrandWatermark,
-  onApplyTemplate,
   onTrimChange,
   onToggleNormalizeAudio,
   onGenerateCaptions,
@@ -251,9 +254,12 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onPreviewTransition,
   onSelectProject,
   onUploadFile,
-  onImportMediaFile,
+  onImportMediaFiles,
+  onImportMediaError,
   mediaLibrary = [],
   onAddLibraryMediaToTimeline,
+  onAddStockVideo,
+  onSetMediaAsBackground,
   onCreateDemo,
   onSwitchTab,
   selectedCutIndex = null,
@@ -300,9 +306,6 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const [shapeOpacity, setShapeOpacity] = useState(0.85);
   const [shapeDuration, setShapeDuration] = useState(4.0);
 
-  // Templates State
-  const [replaceCaptionsOnTemplate, setReplaceCaptionsOnTemplate] = useState(true);
-
   // Overlays State
   const [overlayLabel, setOverlayLabel] = useState("SUBSCRIBE");
   const [overlayBg, setOverlayBg] = useState("#0075FF");
@@ -319,8 +322,61 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
   const srtInputRef = useRef<HTMLInputElement>(null);
   const uploadInputRef = useRef<HTMLInputElement>(null);
+  const uploadFolderInputRef = useRef<HTMLInputElement | null>(null);
   const overlayImgInputRef = useRef<HTMLInputElement>(null);
   const musicInputRef = useRef<HTMLInputElement>(null);
+
+  const importMediaFiles = (files: FileList | File[]) => {
+    const selectedFiles = Array.from(files);
+    if (onImportMediaFiles) {
+      onImportMediaFiles(selectedFiles);
+    } else {
+      selectedFiles.forEach(onUploadFile);
+    }
+  };
+
+  const importDroppedMedia = async (items: DataTransferItemList, fallback: FileList) => {
+    const droppedFiles: File[] = [];
+    let foundEntries = false;
+
+    const readEntry = async (entry: FileSystemEntry, parentPath = ""): Promise<void> => {
+      if (entry.isFile) {
+        const file = await new Promise<File>((resolve, reject) => {
+          (entry as FileSystemFileEntry).file(resolve, reject);
+        });
+        const relativePath = [parentPath, file.name].filter(Boolean).join("/");
+        Object.defineProperty(file, "webkitRelativePath", { value: relativePath });
+        droppedFiles.push(file);
+        return;
+      }
+
+      if (!entry.isDirectory) return;
+      const reader = (entry as FileSystemDirectoryEntry).createReader();
+      while (true) {
+        const children = await new Promise<FileSystemEntry[]>((resolve, reject) => {
+          reader.readEntries(resolve, reject);
+        });
+        if (children.length === 0) break;
+        for (const child of children) {
+          await readEntry(child, [parentPath, entry.name].filter(Boolean).join("/"));
+        }
+      }
+    };
+
+    for (const item of Array.from(items)) {
+      const entry = item.webkitGetAsEntry();
+      if (entry) {
+        foundEntries = true;
+        await readEntry(entry);
+      }
+    }
+
+    if (foundEntries) {
+      if (droppedFiles.length) importMediaFiles(droppedFiles);
+      return;
+    }
+    importMediaFiles(fallback);
+  };
 
   const mergedFonts = useMemo(() => {
     const systemMap = new Map(availableFonts.map((f) => [f.family, f]));
@@ -552,7 +608,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
   const titleMap: Record<StudioTab, string> = {
     uploads: "Media Library",
-    templates: `Stock & Templates (${TEMPLATE_CATALOG.length})`,
+    stock: "Stock Videos",
     canvas: "Settings & Canvas Size",
     text: "Add Text & Headings",
     style: "Text & Typography",
@@ -575,10 +631,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const maxDur = Math.max(1, project.metadata.duration || 12);
 
   const subTabs: Array<{ id: StudioTab; label: string }> | null =
-    activeTab === "uploads" || activeTab === "templates"
+    activeTab === "uploads"
       ? [
           { id: "uploads", label: "Local Media" },
-          { id: "templates", label: "Stock Media" },
           { id: "music", label: "Audio" },
         ]
       : activeTab === "music" || activeTab === "voiceover"
@@ -962,6 +1017,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
       {/* Body (renders directly without skeleton loader animations) */}
       <div className="flex-1 min-h-0 overflow-y-auto">
+        {activeTab === "stock" && (
+          <StockVideosSidebar onAddVideo={onAddStockVideo} />
+        )}
+
         {/* ==================== EFFECTS & FILTERS GALLERY ==================== */}
         {activeTab === "effects" && (
           <div data-testid="left-effects-panel" className="p-3.5 space-y-3">
@@ -1059,61 +1118,6 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   </button>
                 );
               })}
-            </div>
-          </div>
-        )}
-
-        {/* ==================== TEMPLATES (#4) ==================== */}
-        {activeTab === "templates" && (
-          <div className="p-4 space-y-3">
-            <label className="flex items-center justify-between bg-[#1c1f26] border border-white/[0.06] rounded-lg px-3 py-2 text-[11px] text-zinc-200 cursor-pointer">
-              <span>Also load template dummy captions</span>
-              <input
-                type="checkbox"
-                checked={replaceCaptionsOnTemplate}
-                onChange={(e) => setReplaceCaptionsOnTemplate(e.target.checked)}
-                className="accent-[#0075ff]"
-              />
-            </label>
-
-            <div className="space-y-2.5">
-              {TEMPLATE_CATALOG.map((tpl) => (
-                <div
-                  key={tpl.id}
-                  className="rounded-xl border border-white/[0.07] bg-[#1c1f26] p-3 space-y-2 hover:border-[#0075ff]/60 transition"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-white">
-                      {tpl.name}
-                    </span>
-                    <span className="px-1.5 py-0.5 rounded bg-[#0075ff]/20 text-sky-300 text-[10px] font-mono">
-                      {tpl.tag}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-zinc-400 leading-relaxed">
-                    {tpl.description}
-                  </p>
-                  <div className="flex items-center justify-between pt-1">
-                    <span
-                      className="px-2 py-0.5 rounded text-[11px]"
-                      style={{
-                        fontFamily: `"${tpl.font_family}", "Nirmala UI", sans-serif`,
-                        color: tpl.text_color,
-                        backgroundColor: tpl.bg_opacity > 0 ? tpl.bg_color : "#111317",
-                      }}
-                    >
-                      Aa বাংলা Preview
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => onApplyTemplate(tpl, replaceCaptionsOnTemplate)}
-                      className="px-2.5 py-1 rounded-lg bg-[#0075ff] hover:bg-[#1a84ff] text-[11px] font-semibold text-white transition"
-                    >
-                      Apply
-                    </button>
-                  </div>
-                </div>
-              ))}
             </div>
           </div>
         )}
@@ -3614,14 +3618,25 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               ref={uploadInputRef}
               type="file"
               accept="video/*,image/*,audio/*"
+              multiple
               className="hidden"
               onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) {
-                  if (onImportMediaFile) onImportMediaFile(file);
-                  else onUploadFile(file);
-                  e.target.value = "";
-                }
+                importMediaFiles(e.currentTarget.files ?? []);
+                e.currentTarget.value = "";
+              }}
+            />
+            <input
+              ref={(input) => {
+                uploadFolderInputRef.current = input;
+                input?.setAttribute("webkitdirectory", "");
+              }}
+              type="file"
+              accept="video/*,image/*,audio/*"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                importMediaFiles(e.currentTarget.files ?? []);
+                e.currentTarget.value = "";
               }}
             />
 
@@ -3635,11 +3650,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               onDrop={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                const file = e.dataTransfer.files?.[0];
-                if (file) {
-                  if (onImportMediaFile) onImportMediaFile(file);
-                  else onUploadFile(file);
-                }
+                void importDroppedMedia(e.dataTransfer.items, e.dataTransfer.files).catch(
+                  (err) => {
+                    const message = (err as Error).message || "Could not read dropped media.";
+                    if (onImportMediaError) onImportMediaError(message);
+                    else console.error(message, err);
+                  }
+                );
               }}
               className="rounded-xl border border-dashed border-[#43406e] hover:border-[#6c5ce7] bg-[#19192b] p-3.5 text-center space-y-2 transition"
             >
@@ -3651,7 +3668,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   Upload Your Media
                 </div>
                 <div className="text-[10px] text-zinc-400">
-                  Drag and drop files here or click to browse
+                  Drag and drop files here, or browse for files or folders
                 </div>
               </div>
               <div className="flex items-center justify-center gap-1 flex-wrap text-[9px] font-mono text-zinc-300">
@@ -3670,6 +3687,14 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   className="px-2.5 py-0.5 rounded bg-[#6c5ce7] hover:bg-[#5f4de0] text-white font-sans text-[10px] font-semibold transition"
                 >
                   Browse Files
+                </button>
+                <button
+                  type="button"
+                  data-testid="media-browse-folder-btn"
+                  onClick={() => uploadFolderInputRef.current?.click()}
+                  className="px-2.5 py-0.5 rounded bg-[#24243e] hover:bg-[#303050] border border-[#343456] text-zinc-200 font-sans text-[10px] font-semibold transition"
+                >
+                  Browse Folder
                 </button>
               </div>
             </div>
@@ -3745,7 +3770,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       : item.kind === "audio"
                       ? project.music_tracks.some((t) => t.title === item.name)
                       : project.overlays.some((o) => o.label === item.name);
-                  const previewThumb = item.thumbnailUrl || (item.kind === "image" ? item.url : undefined);
+                  const previewThumb =
+                    item.thumbnailUrl || (item.kind === "image" ? item.url : undefined);
 
                   return (
                     <div key={item.id} className="group text-left space-y-1">
@@ -3753,13 +3779,25 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         <button
                           type="button"
                           data-testid={`media-card-${item.id}`}
+                          draggable
+                          onDragStart={(e) => {
+                            e.dataTransfer.setData(
+                              MEDIA_LIBRARY_DRAG_TYPE,
+                              JSON.stringify(item)
+                            );
+                            e.dataTransfer.effectAllowed = "copy";
+                          }}
                           onClick={() => onAddLibraryMediaToTimeline?.(item)}
                           className="w-full text-left"
                         >
                           <div
                             style={{ backgroundColor: item.bg_color || "#1c1f35" }}
-                            className={`relative h-16 rounded-lg overflow-hidden border bg-gradient-to-br ${
+                            className={`relative w-full rounded-lg overflow-hidden border bg-gradient-to-br ${
                               item.gradient || "from-[#2a2750] via-[#1c233a] to-[#111322]"
+                            } ${
+                              previewThumb && item.kind === "image"
+                                ? "min-h-16"
+                                : "aspect-video"
                             } flex items-center justify-center transition ${
                               isUsedOnTimeline
                                 ? "border-[#6c5ce7] ring-1 ring-[#6c5ce7]/50"
@@ -3770,7 +3808,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                               <img
                                 src={previewThumb}
                                 alt={item.name}
-                                className="w-full h-full object-cover"
+                                className="block w-full h-auto max-h-36 object-contain"
                               />
                             ) : item.kind === "audio" ? (
                               <div className="flex flex-col items-center gap-0.5">
@@ -3783,10 +3821,16 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                               <Film className="w-5 h-5 text-white/80" />
                             )}
 
-                            {item.kind === "video" && (
-                              <span className="absolute bottom-1 left-1 px-1 py-0.2 rounded bg-black/70 text-[8px] font-semibold text-sky-300 flex items-center gap-0.5">
-                                <Film className="w-2.5 h-2.5" />
-                                HD
+                            {item.kind !== "audio" && (
+                              <span className="absolute top-1 left-1 px-1 py-0.5 rounded bg-black/75 text-white flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition">
+                                {item.kind === "image" ? (
+                                  <ImageIcon className="w-3 h-3" />
+                                ) : (
+                                  <Film className="w-3 h-3" />
+                                )}
+                                <span className="text-[8px] uppercase">
+                                  {item.kind}
+                                </span>
                               </span>
                             )}
                             {isUsedOnTimeline && (
@@ -3799,6 +3843,19 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                             </span>
                           </div>
                         </button>
+                        {item.kind !== "audio" && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSetMediaAsBackground?.(item);
+                            }}
+                            title="Set as canvas background"
+                            className="absolute bottom-1 left-1 rounded bg-black/75 px-1.5 py-1 text-[9px] text-white opacity-0 group-hover:opacity-100 hover:bg-[#6c5ce7] transition"
+                          >
+                            Set background
+                          </button>
+                        )}
                         {item.kind === "audio" && item.url && (
                           <button
                             type="button"

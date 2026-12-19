@@ -36,7 +36,6 @@ import {
   updateAdminFeatureFlags,
   updateAdminUser,
 } from "../api/client";
-import { supabaseConfigured } from "../lib/supabase";
 import type {
   AdminOverviewResponse,
   FeatureFlagsConfig,
@@ -80,7 +79,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   onToast,
 }) => {
   const isAdmin = userProfile?.role === "admin" && !userProfile.is_banned;
-  const isLocalAdmin = userProfile?.id === "local-admin" || !backendOnline || !supabaseConfigured;
+  const isLocalAdmin = userProfile?.id === "local-admin" || !backendOnline;
 
   const [loading, setLoading] = useState(false);
   const [claiming, setClaiming] = useState(false);
@@ -212,7 +211,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
               <ArrowLeft className="w-3.5 h-3.5" />
               <span>Back to Studio</span>
             </button>
-            {userProfile && backendOnline && supabaseConfigured && (
+            {userProfile && backendOnline && (
               <button
                 type="button"
                 data-testid="admin-claim-btn"
@@ -235,7 +234,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                 <span>{claiming ? "Claiming..." : "Claim Admin Access"}</span>
               </button>
             )}
-            {(!backendOnline || !supabaseConfigured) && onEnableLocalAdmin && (
+            {!backendOnline && onEnableLocalAdmin && (
               <button
                 type="button"
                 data-testid="admin-local-enter-btn"
@@ -531,11 +530,11 @@ export const AdminPage: React.FC<AdminPageProps> = ({
       href: "/api/capabilities",
     },
     {
-      label: "Supabase Console",
-      desc: "Auth, PostgreSQL & RLS",
+      label: "Database API",
+      desc: "Check backend availability",
       icon: Database,
       onClick: null,
-      href: "https://supabase.com/dashboard",
+      href: "/api/health",
     },
     {
       label: "Cloudflare R2",
@@ -581,7 +580,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                     isLocalAdmin ? "bg-amber-400" : "bg-emerald-400"
                   }`}
                 />
-                <span>{isLocalAdmin ? "Local Admin Mode" : "Cloud Connected"}</span>
+                <span>{isLocalAdmin ? "Local Admin Mode" : "Database Connected"}</span>
               </div>
             </div>
           </div>
@@ -708,7 +707,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
               </span>
             </h1>
             <p className="text-[10px] text-zinc-400">
-              Supabase PostgreSQL • Cloudflare R2 Storage • Real-time Usage Analytics
+              PostgreSQL/SQLite • Optional R2 Storage • Usage Analytics
             </p>
           </div>
 

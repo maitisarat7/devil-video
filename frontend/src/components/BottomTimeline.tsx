@@ -22,8 +22,10 @@ import {
   Trash2,
   Type,
 } from "lucide-react";
+import { MEDIA_LIBRARY_DRAG_TYPE } from "../types/studio";
 import type {
   CaptionSegment,
+  MediaLibraryItem,
   MusicTrackItem,
   OverlayItem,
   ShapeElementItem,
@@ -76,6 +78,7 @@ interface BottomTimelineProps {
   onChangeOverlays: (overlays: OverlayItem[]) => void;
   onAddSlide5s: () => void;
   onAppendVideoClick: () => void;
+  onDropMedia?: (item: MediaLibraryItem, atTime: number) => void;
   onResizeClip?: (clipId: string, newDuration: number) => void;
   onSelectItem: (item: SelectedTimelineItem | null) => void;
   onSelectAudioTrack?: () => void;
@@ -94,6 +97,25 @@ interface TimelineContextMenuState {
   time: number;
   item: SelectedTimelineItem | null;
   label: string;
+}
+
+function parseDraggedMedia(payload: string): MediaLibraryItem | null {
+  try {
+    const parsed: unknown = JSON.parse(payload);
+    if (!parsed || typeof parsed !== "object") return null;
+    const item = parsed as Partial<MediaLibraryItem>;
+    if (
+      typeof item.id !== "string" ||
+      typeof item.name !== "string" ||
+      typeof item.duration !== "number" ||
+      (item.kind !== "video" && item.kind !== "image" && item.kind !== "audio")
+    ) {
+      return null;
+    }
+    return item as MediaLibraryItem;
+  } catch {
+    return null;
+  }
 }
 
 type DragState =
@@ -169,6 +191,7 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
   onChangeOverlays,
   onAddSlide5s,
   onAppendVideoClick,
+  onDropMedia,
   onResizeClip,
   onSelectItem,
   onSelectAudioTrack,
@@ -766,6 +789,20 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
           data-testid="timeline-coordinate-canvas"
           style={{ width: `${zoom * 100}%`, minWidth: "100%" }}
           onContextMenu={(e) => openTimelineContextMenu(e, null, "Timeline")}
+          onDragOver={(e) => {
+            if (Array.from(e.dataTransfer.types).includes(MEDIA_LIBRARY_DRAG_TYPE)) {
+              e.preventDefault();
+              e.dataTransfer.dropEffect = "copy";
+            }
+          }}
+          onDrop={(e) => {
+            const payload = e.dataTransfer.getData(MEDIA_LIBRARY_DRAG_TYPE);
+            if (!payload) return;
+            e.preventDefault();
+            e.stopPropagation();
+            const item = parseDraggedMedia(payload);
+            if (item) onDropMedia?.(item, clientXToTime(e.clientX));
+          }}
           onPointerDown={(e) => {
             if (e.button === 2) return;
             setDragState({ kind: "playhead" });

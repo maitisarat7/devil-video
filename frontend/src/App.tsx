@@ -3,22 +3,28 @@ import { AlertCircle, CheckCircle2, Keyboard, X } from "lucide-react";
 import {
   createBlankBackendProject,
   createDemoProject,
+  deleteMyAccount,
   deleteVoiceover,
   exportProjectMp4,
   fetchCapabilities,
+  fetchMyMediaAssets,
+  fetchMyProjectHistory,
   fetchMyAuthStatus,
   fetchProject,
   fetchProjects,
   generateVoiceover,
   importSrtToProject,
+  logout,
   patchProject,
   removeSilenceFromProject,
   revertSourceVideo,
+  restoreMyProjectHistory,
   transcribeProject,
   uploadProjectAsset,
   uploadProjectVideo,
 } from "./api/client";
 import { AdminPage } from "./components/AdminPage";
+import { AccountPanelModal } from "./components/AccountPanelModal";
 import { AuthModal } from "./components/AuthModal";
 import {
   BottomTimeline,
@@ -30,8 +36,7 @@ import { NewProjectModal } from "./components/NewProjectModal";
 import { RightInspector, type RightInspectorTab } from "./components/RightInspector";
 import { TopBar } from "./components/TopBar";
 import { VideoPreview } from "./components/VideoPreview";
-import { VOICE_CATALOG, type StudioTemplate, type VideoEffectPreset } from "./data/catalog";
-import { supabase } from "./lib/supabase";
+import { VOICE_CATALOG, type VideoEffectPreset } from "./data/catalog";
 import { buildRealDefaultMediaLibrary } from "./utils/sampleMediaGen";
 import type {
   BrandWatermarkConfig,
@@ -43,10 +48,13 @@ import type {
   ExportResult,
   FeatureFlagsConfig,
   MediaLibraryItem,
+  MediaAssetRecord,
   MusicTrackItem,
   OverlayItem,
   Project,
   ProjectSummary,
+  ProjectHistoryEntry,
+  StockVideoItem,
   ShapeElementItem,
   SubtitleStyle,
   TransitionConfig,
@@ -63,6 +71,72 @@ import { exportProjectInBrowser } from "./utils/clientExport";
 interface ToastMessage {
   kind: "error" | "success";
   text: string;
+}
+
+interface ProjectRecoverySnapshot {
+  project: Project;
+  savedAt: number;
+}
+
+interface EditorRecoverySnapshot {
+  projectId: string;
+  currentTime: number;
+  timelineZoom: number;
+  activeTab: string;
+  inspectorOpen: boolean;
+}
+
+function projectRecoveryKey(userId: string, projectId: string): string {
+  return `dv:project:${userId}:${projectId}`;
+}
+
+function editorRecoveryKey(userId: string): string {
+  return `dv:editor:${userId}`;
+}
+
+function readProjectRecovery(
+  userId: string,
+  projectId: string
+): ProjectRecoverySnapshot | null {
+  try {
+    const raw = localStorage.getItem(projectRecoveryKey(userId, projectId));
+    if (!raw) return null;
+    const snapshot = JSON.parse(raw) as ProjectRecoverySnapshot;
+    if (
+      typeof snapshot.savedAt !== "number" ||
+      !snapshot.project ||
+      snapshot.project.id !== projectId ||
+      !Array.isArray(snapshot.project.clips)
+    ) {
+      return null;
+    }
+    return snapshot;
+  } catch {
+    return null;
+  }
+}
+
+function readEditorRecovery(
+  userId: string,
+  projectId: string
+): EditorRecoverySnapshot | null {
+  try {
+    const raw = localStorage.getItem(editorRecoveryKey(userId));
+    if (!raw) return null;
+    const snapshot = JSON.parse(raw) as EditorRecoverySnapshot;
+    if (
+      snapshot.projectId !== projectId ||
+      !Number.isFinite(snapshot.currentTime) ||
+      !Number.isFinite(snapshot.timelineZoom) ||
+      typeof snapshot.activeTab !== "string" ||
+      typeof snapshot.inspectorOpen !== "boolean"
+    ) {
+      return null;
+    }
+    return snapshot;
+  } catch {
+    return null;
+  }
 }
 
 type ClipboardItem =
@@ -87,12 +161,50 @@ const SHORTCUTS_LIST = [
   { keys: "S", desc: "Split caption at playhead" },
   { keys: "I / O", desc: "Set Trim In / Trim Out at playhead" },
   { keys: "Ctrl + + / - / 0", desc: "Zoom In / Out / Fit Timeline (or Wheel)" },
-  { keys: "Ctrl + S", desc: "Save local project snapshot (blocks browser save)" },
+  { keys: "Ctrl + S", desc: "Project changes save automatically" },
   { keys: "← / →", desc: "Seek -0.5s / +0.5s (Shift for ±2s)" },
   { keys: "Esc / ?", desc: "Clear selection / Toggle Shortcuts" },
 ];
 
 const DEFAULT_MEDIA_LIBRARY: MediaLibraryItem[] = buildRealDefaultMediaLibrary();
+const RECOVERABLE_TABS: StudioTab[] = [
+  "uploads",
+  "stock",
+  "canvas",
+  "text",
+  "style",
+  "elements",
+  "effects",
+  "draw",
+  "overlays",
+  "watermark",
+  "transitions",
+  "voiceover",
+  "music",
+  "subtitles",
+];
+
+function mediaAssetToLibraryItem(asset: MediaAssetRecord): MediaLibraryItem {
+  const filename = asset.r2_key.split("/").pop() || asset.r2_key;
+  const displayName =
+    asset.original_name ||
+    filename.replace(/^[0-9a-f-]{36}_([0-9a-f]{6}_)?/i, "");
+  const kind = asset.mime_type.startsWith("image/")
+    ? "image"
+    : asset.mime_type.startsWith("audio/")
+      ? "audio"
+      : "video";
+  return {
+    id: `asset-${asset.id}`,
+    kind,
+    category: kind === "image" ? "photo" : kind === "audio" ? "music" : "video",
+    name: displayName || filename,
+    duration: kind === "image" ? 6 : kind === "audio" ? 15 : 5,
+    filename,
+    url: `/api/media/uploads/${encodeURIComponent(filename)}`,
+    bg_color: kind === "image" ? "#2b1e3d" : kind === "audio" ? "#1e1b4b" : "#1c2436",
+  };
+}
 
 export function App() {
   const [project, setProject] = useState<Project>(() =>
@@ -124,7 +236,13 @@ export function App() {
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [showNewProjectModal, setShowNewProjectModal] = useState(false);
   const [showAuthModal, setShowAuthModal] = useState(false);
+  const [showAccountPanel, setShowAccountPanel] = useState(false);
+  const [historyEntries, setHistoryEntries] = useState<ProjectHistoryEntry[]>([]);
+  const [isLoadingHistory, setIsLoadingHistory] = useState(false);
+  const [isDeletingAccount, setIsDeletingAccount] = useState(false);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [loadedWorkspaceUserId, setLoadedWorkspaceUserId] = useState<string | null>(null);
   const [routePath, setRoutePath] = useState<string>(
     () => window.location.pathname || "/"
   );
@@ -167,10 +285,25 @@ export function App() {
   const [lastExport, setLastExport] = useState<ExportResult | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
-  const quickUploadRef = useRef<HTMLInputElement>(null);
   const appendVideoRef = useRef<HTMLInputElement>(null);
   const saveTimerRef = useRef<number | null>(null);
   const musicAudioRef = useRef<HTMLAudioElement | null>(null);
+  const recoveryRef = useRef({
+    userId: loadedWorkspaceUserId === userProfile?.id ? userProfile?.id ?? null : null,
+    project,
+    currentTime,
+    timelineZoom,
+    activeTab,
+    inspectorOpen,
+  });
+  recoveryRef.current = {
+    userId: loadedWorkspaceUserId === userProfile?.id ? userProfile?.id ?? null : null,
+    project,
+    currentTime,
+    timelineZoom,
+    activeTab,
+    inspectorOpen,
+  };
 
   const selectedCaptionId =
     selectedItem?.kind === "caption" ? selectedItem.id : null;
@@ -184,6 +317,81 @@ export function App() {
     const id = window.setTimeout(() => setToast(null), 5000);
     return () => window.clearTimeout(id);
   }, [toast]);
+
+  useEffect(() => {
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      const state = recoveryRef.current;
+      if (!state.userId) return;
+      try {
+        localStorage.setItem(
+          projectRecoveryKey(state.userId, state.project.id),
+          JSON.stringify({ project: state.project, savedAt: Date.now() })
+        );
+        localStorage.setItem(
+          `dv:active-project:${state.userId}`,
+          state.project.id
+        );
+        localStorage.setItem(
+          editorRecoveryKey(state.userId),
+          JSON.stringify({
+            projectId: state.project.id,
+            currentTime: state.currentTime,
+            timelineZoom: state.timelineZoom,
+            activeTab: state.activeTab,
+            inspectorOpen: state.inspectorOpen,
+          })
+        );
+      } catch (err) {
+        console.error("Could not cache editor state before leaving.", err);
+      }
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, []);
+
+  useEffect(() => {
+    if (!userProfile || loadedWorkspaceUserId !== userProfile.id) return;
+    try {
+      localStorage.setItem(
+        projectRecoveryKey(userProfile.id, project.id),
+        JSON.stringify({ project, savedAt: Date.now() })
+      );
+      localStorage.setItem(`dv:active-project:${userProfile.id}`, project.id);
+    } catch (err) {
+      showToast("error", `Could not cache this project in your browser: ${(err as Error).message}`);
+    }
+  }, [userProfile?.id, loadedWorkspaceUserId, project, showToast]);
+
+  useEffect(() => {
+    if (!userProfile || loadedWorkspaceUserId !== userProfile.id) return;
+    const id = window.setTimeout(() => {
+      try {
+        localStorage.setItem(
+          editorRecoveryKey(userProfile.id),
+          JSON.stringify({
+            projectId: project.id,
+            currentTime,
+            timelineZoom,
+            activeTab,
+            inspectorOpen,
+          })
+        );
+      } catch (err) {
+        console.error("Could not cache editor position.", err);
+      }
+    }, 250);
+    return () => window.clearTimeout(id);
+  }, [
+    userProfile?.id,
+    loadedWorkspaceUserId,
+    project.id,
+    currentTime,
+    timelineZoom,
+    activeTab,
+    inspectorOpen,
+  ]);
 
   useEffect(() => {
     if (!previewTx) return;
@@ -224,6 +432,13 @@ export function App() {
   }, [isPlaying, project.music_tracks]);
 
   useEffect(() => {
+    if (!userProfile) {
+      setLoadedWorkspaceUserId(null);
+      return;
+    }
+    setLoadedWorkspaceUserId(null);
+    setProjects([]);
+    setMediaLibrary(DEFAULT_MEDIA_LIBRARY);
     let cancelled = false;
     (async () => {
       try {
@@ -236,9 +451,32 @@ export function App() {
         if (caps.feature_flags) setFeatureFlags(caps.feature_flags);
         setProjects(list);
         setBackendOnline(true);
+        void fetchMyMediaAssets()
+          .then((assets) => {
+            if (!cancelled) {
+              setMediaLibrary([
+                ...assets.map(mediaAssetToLibraryItem),
+                ...DEFAULT_MEDIA_LIBRARY,
+              ]);
+            }
+          })
+          .catch((err) => {
+            if (!cancelled) {
+              showToast("error", `Could not load your media library: ${(err as Error).message}`);
+            }
+          });
 
         if (list.length > 0) {
-          const latest = await fetchProject(list[0].id);
+          let preferredProjectId: string | null = null;
+          try {
+            preferredProjectId = localStorage.getItem(
+              `dv:active-project:${userProfile.id}`
+            );
+          } catch (err) {
+            showToast("error", `Could not read the last project from this browser: ${(err as Error).message}`);
+          }
+          const preferredProject = list.find((item) => item.id === preferredProjectId);
+          const latest = await fetchProject((preferredProject || list[0]).id);
           if (!cancelled) {
             const normalized = latest.clips?.length
               ? latest
@@ -255,8 +493,58 @@ export function App() {
                     },
                   ],
                 };
-            setProject(normalized);
-            setCurrentTime(normalized.trim_start || 0);
+            let recovered = normalized;
+            const draft = readProjectRecovery(userProfile.id, normalized.id);
+            if (
+              draft &&
+              draft.savedAt > (Date.parse(normalized.updated_at) || 0)
+            ) {
+              recovered = draft.project;
+              void patchProject(recovered.id, {
+                name: recovered.name,
+                trim_start: recovered.trim_start,
+                trim_end: recovered.trim_end,
+                normalize_audio: recovered.normalize_audio,
+                language: recovered.language,
+                subtitle_style: recovered.subtitle_style,
+                transition: recovered.transition,
+                video_effect: recovered.video_effect,
+                canvas_transform: recovered.canvas_transform,
+                captions: recovered.captions,
+                clips: recovered.clips,
+                voiceovers: recovered.voiceovers,
+                music_tracks: recovered.music_tracks,
+                elements: recovered.elements,
+                overlays: recovered.overlays,
+                draw_strokes: recovered.draw_strokes,
+                watermark_removals: recovered.watermark_removals,
+                brand_watermark: recovered.brand_watermark,
+              }).catch((err) => {
+                showToast("error", `Could not sync your recovered edits: ${(err as Error).message}`);
+              });
+              showToast("success", "Recovered your latest browser edits.");
+            }
+            setProject(recovered);
+            setHasMainClip(
+              recovered.clips.length > 0 ||
+                Boolean(recovered.active_filename || recovered.is_demo)
+            );
+            const view = readEditorRecovery(userProfile.id, recovered.id);
+            if (view) {
+              if (RECOVERABLE_TABS.includes(view.activeTab as StudioTab)) {
+                setActiveTab(view.activeTab as StudioTab);
+              }
+              setTimelineZoom(Math.max(1, Math.min(8, view.timelineZoom)));
+              setInspectorOpen(view.inspectorOpen);
+              setCurrentTime(
+                Math.max(
+                  0,
+                  Math.min(recovered.metadata.duration, view.currentTime)
+                )
+              );
+            } else {
+              setCurrentTime(recovered.trim_start || 0);
+            }
           }
         } else {
           const demo = await createDemoProject();
@@ -265,75 +553,81 @@ export function App() {
             setProjects(await fetchProjects());
           }
         }
-      } catch {
+        if (!cancelled) setLoadedWorkspaceUserId(userProfile.id);
+      } catch (err) {
         if (!cancelled) {
           setBackendOnline(false);
+          setLoadedWorkspaceUserId(userProfile.id);
+          let recoveredOffline = false;
+          try {
+            const cachedProjectId = localStorage.getItem(
+              `dv:active-project:${userProfile.id}`
+            );
+            const draft = cachedProjectId
+              ? readProjectRecovery(userProfile.id, cachedProjectId)
+              : null;
+            if (draft) {
+              setProject(draft.project);
+              setHasMainClip(
+                draft.project.clips.length > 0 ||
+                  Boolean(draft.project.active_filename || draft.project.is_demo)
+              );
+              const view = readEditorRecovery(userProfile.id, draft.project.id);
+              if (view) {
+                if (RECOVERABLE_TABS.includes(view.activeTab as StudioTab)) {
+                  setActiveTab(view.activeTab as StudioTab);
+                }
+                setTimelineZoom(Math.max(1, Math.min(8, view.timelineZoom)));
+                setInspectorOpen(view.inspectorOpen);
+                setCurrentTime(
+                  Math.max(
+                    0,
+                    Math.min(draft.project.metadata.duration, view.currentTime)
+                  )
+                );
+              } else {
+                setCurrentTime(draft.project.trim_start || 0);
+              }
+              recoveredOffline = true;
+            }
+          } catch (storageError) {
+            console.error("Could not restore the browser project draft.", storageError);
+          }
+          if (recoveredOffline) {
+            showToast(
+              "success",
+              "Restored your latest browser draft. Changes may not sync until the server reconnects."
+            );
+          } else {
+            showToast("error", `Could not load cloud projects: ${(err as Error).message}`);
+          }
         }
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, []);
-
-  const createLocalAdminProfile = useCallback(
-    (): UserProfile => ({
-      id: "local-admin",
-      email: "admin@local.studio",
-      role: "admin",
-      storage_used_bytes: 0,
-      storage_limit_bytes: 524288000,
-      is_banned: false,
-      created_at: new Date().toISOString(),
-    }),
-    []
-  );
+  }, [userProfile?.id]);
 
   const refreshAuthStatus = useCallback(async () => {
     try {
       const status = await fetchMyAuthStatus();
-      if (status.profile) {
-        setUserProfile(status.profile);
-      } else if (
-        localStorage.getItem("dv_local_admin") === "1" &&
-        !status.cloud_configured
-      ) {
-        setUserProfile(createLocalAdminProfile());
-      } else {
-        setUserProfile(null);
-      }
+      setUserProfile(status.profile);
       if (status.feature_flags) setFeatureFlags(status.feature_flags);
     } catch {
-      if (localStorage.getItem("dv_local_admin") === "1") {
-        setUserProfile(createLocalAdminProfile());
-      } else {
-        setUserProfile(null);
-      }
+      setUserProfile(null);
+      showToast("error", "Could not reach the sign-in service. Check that the backend is running.");
+    } finally {
+      setAuthReady(true);
     }
-  }, [createLocalAdminProfile]);
+  }, [showToast]);
 
   const handleEnableLocalAdmin = useCallback(() => {
-    localStorage.setItem("dv_local_admin", "1");
-    setUserProfile(createLocalAdminProfile());
-    showToast("success", "Local Studio Admin enabled.");
-  }, [createLocalAdminProfile, showToast]);
+    showToast("error", "A signed-in account is required to access the studio.");
+  }, [showToast]);
 
   useEffect(() => {
     void refreshAuthStatus();
-    if (!supabase) return;
-    const { data: sub } = supabase.auth.onAuthStateChange(() => {
-      void refreshAuthStatus().then(async () => {
-        try {
-          const list = await fetchProjects();
-          setProjects(list);
-        } catch {
-          // ignore if offline
-        }
-      });
-    });
-    return () => {
-      sub.subscription.unsubscribe();
-    };
   }, [refreshAuthStatus]);
 
   const scheduleSave = useCallback(
@@ -1222,7 +1516,7 @@ export function App() {
       if (mod && key === "s") {
         e.preventDefault();
         e.stopPropagation();
-        showToast("success", "Project state saved locally.");
+        showToast("success", "Your project saves automatically as you edit.");
         return;
       }
 
@@ -1380,6 +1674,13 @@ export function App() {
     try {
       setIsBusy("load");
       const loaded = await fetchProject(projectId);
+      if (userProfile) {
+        try {
+          localStorage.setItem(`dv:active-project:${userProfile.id}`, projectId);
+        } catch (err) {
+          showToast("error", `Could not remember the selected project: ${(err as Error).message}`);
+        }
+      }
       setLocalVideoUrl(null);
       setIsPlaying(false);
       setProject(loaded);
@@ -1393,6 +1694,76 @@ export function App() {
       showToast("error", (err as Error).message);
     } finally {
       setIsBusy(null);
+    }
+  };
+
+  const handleOpenAccountPanel = async () => {
+    setShowAccountPanel(true);
+    setIsLoadingHistory(true);
+    try {
+      setHistoryEntries(await fetchMyProjectHistory());
+    } catch (err) {
+      showToast("error", `Could not load project history: ${(err as Error).message}`);
+    } finally {
+      setIsLoadingHistory(false);
+    }
+  };
+
+  const handleRestoreHistory = async (entry: ProjectHistoryEntry) => {
+    if (!window.confirm(`Restore "${entry.project_title}" to this saved version?`)) {
+      return;
+    }
+    try {
+      setIsBusy("restore");
+      const restored = await restoreMyProjectHistory(entry.id);
+      setProject(restored);
+      setProjects(await fetchProjects());
+      setHasMainClip(
+        restored.clips.length > 0 ||
+          Boolean(restored.active_filename || restored.is_demo)
+      );
+      setHistory([]);
+      setFuture([]);
+      setSelectedItem(null);
+      setCurrentTime(0);
+      setLastExport(null);
+      setShowAccountPanel(false);
+      showToast("success", `Restored "${entry.project_title}".`);
+    } catch (err) {
+      showToast("error", `Could not restore this version: ${(err as Error).message}`);
+    } finally {
+      setIsBusy(null);
+    }
+  };
+
+  const handleDeleteMyAccount = async () => {
+    if (
+      !window.confirm(
+        "Permanently delete your account, projects, edit history, and uploaded media? This cannot be undone."
+      )
+    ) {
+      return;
+    }
+    try {
+      setIsDeletingAccount(true);
+      await deleteMyAccount();
+      const accountId = userProfile?.id;
+      if (accountId) {
+        const cachePrefix = `dv:project:${accountId}:`;
+        for (let index = localStorage.length - 1; index >= 0; index -= 1) {
+          const key = localStorage.key(index);
+          if (key?.startsWith(cachePrefix)) localStorage.removeItem(key);
+        }
+        localStorage.removeItem(`dv:active-project:${accountId}`);
+        localStorage.removeItem(editorRecoveryKey(accountId));
+      }
+      setHistoryEntries([]);
+      setShowAccountPanel(false);
+      setUserProfile(null);
+    } catch (err) {
+      showToast("error", `Could not delete your account: ${(err as Error).message}`);
+    } finally {
+      setIsDeletingAccount(false);
     }
   };
 
@@ -1500,87 +1871,76 @@ export function App() {
     }
   };
 
-  const handleImportAnyMediaFile = async (file: File) => {
-    const ext = file.name.split(".").pop()?.toLowerCase() || "";
-    const isImage =
-      file.type.startsWith("image/") ||
-      ["jpg", "jpeg", "png", "webp", "gif"].includes(ext);
-    const isAudio =
-      file.type.startsWith("audio/") ||
-      ["mp3", "wav", "ogg", "m4a", "aac"].includes(ext);
+  const handleImportAnyMediaFiles = async (files: File[]) => {
+    const importedItems: MediaLibraryItem[] = [];
 
-    if (isImage) {
-      const url = URL.createObjectURL(file);
+    for (const [index, file] of files.entries()) {
+      const displayName = file.webkitRelativePath || file.name;
+      const ext = file.name.split(".").pop()?.toLowerCase() || "";
+      const isImage =
+        file.type.startsWith("image/") ||
+        ["jpg", "jpeg", "png", "webp", "gif"].includes(ext);
+      const isAudio =
+        file.type.startsWith("audio/") ||
+        ["mp3", "wav", "ogg", "m4a", "aac"].includes(ext);
+      const isVideo =
+        file.type.startsWith("video/") ||
+        ["mp4", "mov", "webm", "mkv", "avi", "m4v", "mpeg", "mpg"].includes(ext);
+      if (!isImage && !isAudio && !isVideo) {
+        showToast("error", `Unsupported media file: ${displayName}`);
+        continue;
+      }
+
       const uploaded = await handleUploadAsset(file);
-      const libItem: MediaLibraryItem = {
-        id: `lib-img-${Date.now()}`,
-        kind: "image",
-        name: file.name,
-        duration: 6,
-        url,
-        filename: uploaded?.filename ?? "",
-        bg_color: "#2b1e3d",
-      };
-      setMediaLibrary((prev) => [libItem, ...prev]);
-      const ov: OverlayItem = {
-        id: `ov-${Date.now()}`,
-        kind: "image",
-        label: file.name,
-        filename: uploaded?.filename ?? "",
-        localUrl: url,
-        x: 50,
-        y: 50,
-        width: 32,
-        opacity: 1,
-        bg_color: "transparent",
-        text_color: "#FFFFFF",
-        start: Number(currentTime.toFixed(2)),
-        end: Number(Math.min(project.metadata.duration || 12, currentTime + 6).toFixed(2)),
-      };
-      handleChangeOverlays([...project.overlays, ov]);
-      showToast("success", `Added image ${file.name} to Media Library & canvas.`);
-      return;
+      let duration = uploaded?.duration || 0;
+      if (!duration && (isAudio || isVideo)) {
+        const probeUrl = URL.createObjectURL(file);
+        const media = isAudio ? new Audio() : document.createElement("video");
+        media.preload = "metadata";
+        duration = await new Promise<number>((resolve) => {
+          const finish = (value: number) => {
+            window.clearTimeout(timeout);
+            URL.revokeObjectURL(probeUrl);
+            resolve(Number.isFinite(value) && value > 0 ? value : 0);
+          };
+          const timeout = window.setTimeout(() => finish(0), 10000);
+          media.onloadedmetadata = () => finish(media.duration);
+          media.onerror = () => finish(0);
+          media.src = probeUrl;
+        });
+      }
+      const filename = uploaded?.filename || "";
+      const localUrl = filename ? "" : URL.createObjectURL(file);
+      importedItems.push({
+        id: `lib-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 8)}`,
+        kind: isImage ? "image" : isAudio ? "audio" : "video",
+        name: displayName,
+        duration: duration || (isImage ? 6 : isAudio ? 15 : 5),
+        url: filename
+          ? `/api/media/uploads/${encodeURIComponent(filename)}`
+          : localUrl,
+        filename,
+        bg_color: isImage ? "#2b1e3d" : isAudio ? "#1e1b4b" : "#1c2436",
+      });
     }
 
-    if (isAudio) {
-      const url = URL.createObjectURL(file);
-      const uploaded = await handleUploadAsset(file);
-      const dur = uploaded?.duration || 15;
-      const libItem: MediaLibraryItem = {
-        id: `lib-aud-${Date.now()}`,
-        kind: "audio",
-        name: file.name,
-        duration: dur,
-        url,
-        filename: uploaded?.filename ?? "",
-        bg_color: "#1e1b4b",
-      };
-      setMediaLibrary((prev) => [libItem, ...prev]);
-      handleChangeMusicTracks([
-        ...project.music_tracks,
-        {
-          id: `mus-${Date.now()}`,
-          title: file.name,
-          source: "local",
-          filename: uploaded?.filename ?? "",
-          audioUrl: url,
-          start: Number(currentTime.toFixed(2)),
-          duration: dur,
-          volume: 0.7,
-        },
-      ]);
-      showToast("success", `Added audio ${file.name} to Media Library & timeline.`);
-      return;
+    if (importedItems.length) {
+      setMediaLibrary((prev) => [...importedItems, ...prev]);
+      showToast(
+        "success",
+        `Added ${importedItems.length} media file${importedItems.length === 1 ? "" : "s"} to the library. Drag or click to use them.`
+      );
     }
-
-    await handleUploadFile(file);
   };
 
-  const handleAddLibraryMediaToTimeline = (item: MediaLibraryItem) => {
+  const handleAddLibraryMediaToTimeline = (
+    item: MediaLibraryItem,
+    atTime = currentTime
+  ) => {
     setLastExport(null);
     if (item.kind === "audio") {
       const isSfx = item.category === "sfx" || item.duration <= 4;
-      const startAt = isSfx ? Number(currentTime.toFixed(2)) : 0;
+      const startAt = Number(Math.max(0, atTime).toFixed(2));
       const maxSpan = Math.max(project.metadata.duration || 15, item.duration >= 60 ? 30 : item.duration);
       const dur = isSfx
         ? Math.max(0.3, item.duration)
@@ -1608,7 +1968,7 @@ export function App() {
     }
 
     if (item.kind === "image") {
-      const start = Number(currentTime.toFixed(2));
+      const start = Number(Math.max(0, atTime).toFixed(2));
       const maxD = project.metadata.duration || 12;
       const ov: OverlayItem = {
         id: `ov-${Date.now()}`,
@@ -1639,27 +1999,43 @@ export function App() {
           !prev.clips[0].localUrl &&
           prev.clips[0].label.startsWith("Slide 1");
         const baseClips = hasUntouchedSlideOnly ? [] : prev.clips;
-        let cursor = 0;
-        const rippled = baseClips.map((c) => {
-          const updated = { ...c, start: Number(cursor.toFixed(2)) };
-          cursor += c.duration;
-          return updated;
-        });
+        const sortedClips = [...baseClips].sort((a, b) => a.start - b.start);
+        const insertIndex = sortedClips.findIndex((clip) => clip.start >= atTime);
+        const actualInsertIndex = insertIndex < 0 ? sortedClips.length : insertIndex;
+        const startAt =
+          actualInsertIndex < sortedClips.length
+            ? sortedClips[actualInsertIndex].start
+            : sortedClips.reduce(
+                (end, clip) => Math.max(end, clip.start + clip.duration),
+                0
+              );
         const newClip: VideoClipItem = {
-          id: `clip-${Date.now()}`,
+          id: `clip-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
           label: item.name,
           filename: item.filename || "",
+          source_url: item.sourceUrl,
           localUrl: item.url,
-          start: Number(cursor.toFixed(2)),
+          start: Number(startAt.toFixed(2)),
           duration: item.duration || 10,
           source_duration: item.source_duration ?? item.duration ?? 10,
           sample_scene: item.sample_scene,
           bg_color: item.bg_color || "#1e3a5f",
         };
-        const totalDur = Number((cursor + newClip.duration).toFixed(2));
+        const nextClips = [
+          ...sortedClips.slice(0, actualInsertIndex),
+          newClip,
+          ...sortedClips.slice(actualInsertIndex).map((clip) => ({
+            ...clip,
+            start: Number((clip.start + newClip.duration).toFixed(2)),
+          })),
+        ];
+        const totalDur = nextClips.reduce(
+          (end, clip) => Math.max(end, clip.start + clip.duration),
+          0
+        );
         return {
           ...prev,
-          clips: [...rippled, newClip],
+          clips: nextClips,
           trim_end: totalDur,
           metadata: { ...prev.metadata, duration: totalDur },
         };
@@ -1672,6 +2048,45 @@ export function App() {
     );
     setHasMainClip(true);
     showToast("success", `Added ${item.name} (${item.duration}s) to timeline.`);
+  };
+
+  const handleAddStockVideoToTimeline = (video: StockVideoItem) => {
+    const name = video.tags.split(",")[0]?.trim() || `Pixabay video ${video.id}`;
+    handleAddLibraryMediaToTimeline({
+      id: `pixabay-${video.id}`,
+      kind: "video",
+      name,
+      duration: video.duration,
+      source_duration: video.duration,
+      url: video.video_url,
+      sourceUrl: video.video_url,
+      thumbnailUrl: video.thumbnail_url || undefined,
+      bg_color: "#1c2436",
+    });
+  };
+
+  const handleSetMediaAsCanvasBackground = (item: MediaLibraryItem) => {
+    if (item.kind !== "image" && item.kind !== "video") return;
+
+    const start = 0;
+    const overlay: OverlayItem = {
+      id: `ov-bg-${Date.now()}`,
+      kind: item.kind,
+      label: item.name,
+      filename: item.filename || "",
+      localUrl: item.url,
+      x: 50,
+      y: 50,
+      width: 100,
+      opacity: 1,
+      bg_color: "transparent",
+      text_color: "#FFFFFF",
+      start,
+      end: Math.max(project.metadata.duration || 12, item.duration),
+    };
+    handleChangeOverlays([...project.overlays, overlay]);
+    handleSelectItem({ kind: "overlay", id: overlay.id }, false);
+    showToast("success", `Added ${item.name} as a movable canvas background.`);
   };
 
   const handleCreateBlankProject = async (
@@ -1748,101 +2163,6 @@ export function App() {
     } finally {
       setIsBusy(null);
     }
-  };
-
-  const handleApplyTemplate = (
-    tpl: StudioTemplate,
-    replaceCaptions: boolean
-  ) => {
-    const dur = project.metadata.duration || 12;
-    pushEdit(
-      (prev) => {
-        const nextStyle: SubtitleStyle = {
-          ...prev.subtitle_style,
-          font_family: tpl.font_family,
-          font_weight: tpl.font_weight,
-          font_size: tpl.font_size,
-          text_color: tpl.text_color,
-          bg_color: tpl.bg_color,
-          bg_opacity: tpl.bg_opacity,
-          outline_color: tpl.outline_color,
-          outline_width: tpl.outline_width,
-          position: tpl.position,
-          pos_x: 50,
-          pos_y:
-            tpl.position === "top" ? 14 : tpl.position === "center" ? 50 : 86,
-          animation: tpl.animation,
-          bold:
-            tpl.font_weight === "bold" ||
-            tpl.font_weight === "extrabold" ||
-            tpl.font_weight === "black",
-          italic: tpl.font_weight === "italic",
-        };
-        const nextOverlays: OverlayItem[] = tpl.overlay_badge
-          ? [
-              {
-                id: `tpl-ov-${Date.now()}`,
-                kind: "badge",
-                label: tpl.overlay_badge,
-                filename: "",
-                x: 83,
-                y: 12,
-                width: 18,
-                opacity: 0.95,
-                bg_color: tpl.bg_opacity > 0.1 ? tpl.bg_color : "#0075FF",
-                text_color: "#FFFFFF",
-                start: 0,
-                end: dur,
-              },
-            ]
-          : prev.overlays;
-        const nextElements: ShapeElementItem[] = tpl.shape_pattern
-          ? [
-              {
-                id: `tpl-el-${Date.now()}`,
-                shape: tpl.shape_pattern.shape,
-                pattern: tpl.shape_pattern.pattern,
-                fill_color: tpl.shape_pattern.fill_color,
-                stroke_color: "#FFFFFF",
-                opacity: 0.65,
-                x: tpl.shape_pattern.pattern === "frame" ? 50 : 16,
-                y: tpl.shape_pattern.pattern === "frame" ? 50 : 20,
-                width: tpl.shape_pattern.pattern === "frame" ? 94 : 18,
-                height: tpl.shape_pattern.pattern === "frame" ? 90 : 18,
-                rotation: 0,
-                start: 0,
-                end: dur,
-              },
-            ]
-          : prev.elements;
-        const nextCaptions =
-          replaceCaptions || prev.captions.length === 0
-            ? tpl.sample_captions.map((c, i) => ({
-                id: `tpl-cap-${i + 1}`,
-                start: c.start,
-                end: Math.min(dur, c.end),
-                text: c.text,
-              }))
-            : prev.captions;
-
-        return {
-          ...prev,
-          subtitle_style: nextStyle,
-          transition: {
-            ...prev.transition,
-            intro_transition: tpl.intro_transition,
-            outro_transition: tpl.outro_transition,
-          },
-          overlays: nextOverlays,
-          elements: nextElements,
-          captions: nextCaptions,
-        };
-      },
-      (next) => fullPatch(next)
-    );
-    setAnimReplayKey((k) => k + 1);
-    setPreviewTx({ xfade: tpl.intro_transition, key: Date.now() });
-    showToast("success", `Applied template: ${tpl.name}`);
   };
 
   const handleUploadAsset = async (file: File) => {
@@ -2050,6 +2370,8 @@ export function App() {
         project.elements.length > 0 ||
         project.draw_strokes.length > 0 ||
         project.overlays.some((ov) => Boolean(ov.preset_id)) ||
+        project.overlays.some((ov) => Boolean(ov.keyframes?.length)) ||
+        project.clips.some((clip) => Boolean(clip.speed_curve?.length)) ||
         project.clips.some((c) => Boolean(c.localUrl) || !c.filename);
 
       const serverAllowed =
@@ -2147,6 +2469,36 @@ export function App() {
     []
   );
 
+  if (!authReady) {
+    return (
+      <div className="h-screen w-screen bg-[#0d0d16] text-zinc-200 flex items-center justify-center text-sm">
+        Checking your sign-in…
+      </div>
+    );
+  }
+
+  if (!userProfile) {
+    return (
+      <AuthModal
+        isOpen
+        required
+        onClose={() => undefined}
+        onAuthSuccess={() => {
+          setAuthReady(false);
+          void refreshAuthStatus();
+        }}
+      />
+    );
+  }
+
+  if (loadedWorkspaceUserId !== userProfile.id) {
+    return (
+      <div className="h-screen w-screen bg-[#0d0d16] text-zinc-200 flex items-center justify-center text-sm">
+        Loading your projects…
+      </div>
+    );
+  }
+
   if (routePath === "/admin") {
     return (
       <>
@@ -2164,6 +2516,7 @@ export function App() {
         />
         <AuthModal
           isOpen={showAuthModal}
+          required={!userProfile}
           onClose={() => setShowAuthModal(false)}
           onAuthSuccess={() => {
             void refreshAuthStatus();
@@ -2214,19 +2567,6 @@ export function App() {
       className="h-screen w-screen overflow-hidden flex flex-col bg-[#0d0d16] text-zinc-100"
     >
       <input
-        ref={quickUploadRef}
-        type="file"
-        accept="video/*"
-        className="hidden"
-        onChange={(e) => {
-          const file = e.target.files?.[0];
-          if (file) {
-            handleUploadFile(file);
-            e.target.value = "";
-          }
-        }}
-      />
-      <input
         ref={appendVideoRef}
         type="file"
         accept="video/*"
@@ -2256,16 +2596,21 @@ export function App() {
         onUploadFile={handleUploadFile}
         onCreateDemo={handleCreateDemo}
         onRenameProject={handleRenameProject}
-        onSaveProject={() => showToast("success", "Project saved locally.")}
         onOpenExportSettings={() =>
           setRightTab((t) => (t === "export" ? "video" : "export"))
         }
         userProfile={userProfile}
         onOpenAuth={() => setShowAuthModal(true)}
         onOpenAdmin={() => navigateTo("/admin")}
+        onOpenUserPanel={() => void handleOpenAccountPanel()}
         onSignOut={async () => {
-          localStorage.removeItem("dv_local_admin");
-          if (supabase) await supabase.auth.signOut();
+          try {
+            await logout();
+          } catch (err) {
+            showToast("error", `Could not sign out: ${(err as Error).message}`);
+            return;
+          }
+          setShowAccountPanel(false);
           setUserProfile(null);
           showToast("success", "Signed out.");
         }}
@@ -2283,7 +2628,6 @@ export function App() {
               setInspectorOpen(true);
             }
           }}
-          onQuickUpload={() => quickUploadRef.current?.click()}
         />
 
         <InspectorPanel
@@ -2322,7 +2666,6 @@ export function App() {
           onChangeMusicTracks={handleChangeMusicTracks}
           onChangeWatermarkRemovals={handleChangeWatermarkRemovals}
           onChangeBrandWatermark={handleChangeBrandWatermark}
-          onApplyTemplate={handleApplyTemplate}
           onTrimChange={handleTrimChange}
           onToggleNormalizeAudio={handleToggleNormalizeAudio}
           onGenerateCaptions={handleGenerateCaptions}
@@ -2336,9 +2679,14 @@ export function App() {
           }
           onSelectProject={handleSelectProject}
           onUploadFile={handleUploadFile}
-          onImportMediaFile={handleImportAnyMediaFile}
+          onImportMediaFiles={handleImportAnyMediaFiles}
+          onImportMediaError={(message) =>
+            showToast("error", `Could not import dropped media: ${message}`)
+          }
           mediaLibrary={mediaLibrary}
           onAddLibraryMediaToTimeline={handleAddLibraryMediaToTimeline}
+          onAddStockVideo={handleAddStockVideoToTimeline}
+          onSetMediaAsBackground={handleSetMediaAsCanvasBackground}
           onCreateDemo={handleCreateDemo}
           selectedCutIndex={selectedCutIndex}
           onChangeClips={handleChangeClips}
@@ -2403,6 +2751,7 @@ export function App() {
 
         <RightInspector
           project={project}
+          currentTime={currentTime}
           activeTab={rightTab}
           selectedItem={selectedItem}
           selectedCount={selectedItems.length}
@@ -2421,6 +2770,7 @@ export function App() {
             handleSelectItem(null, false);
             setSelectedCutIndex(null);
           }}
+          onSeek={handleSeek}
           onChangeClips={handleChangeClips}
           onResizeClip={handleResizeClip}
           onChangeCaptions={handleChangeCaptions}
@@ -2491,6 +2841,7 @@ export function App() {
         onAddSlide5s={handleAddSlide5s}
         onResizeClip={handleResizeClip}
         onAppendVideoClick={() => appendVideoRef.current?.click()}
+        onDropMedia={handleAddLibraryMediaToTimeline}
         onSelectItem={(it) => handleSelectItem(it, false)}
         onSelectAudioTrack={() => {
           handleSelectItem(null, false);
@@ -2535,7 +2886,7 @@ export function App() {
         onCreateDemo={handleCreateDemo}
       />
 
-      {/* Supabase Auth Login / Signup Modal */}
+      {/* Account login and registration */}
       <AuthModal
         isOpen={showAuthModal}
         onClose={() => setShowAuthModal(false)}
@@ -2544,6 +2895,17 @@ export function App() {
           showToast("success", "Signed in to Video Studio!");
         }}
       />
+      {showAccountPanel && userProfile && (
+        <AccountPanelModal
+          profile={userProfile}
+          history={historyEntries}
+          isLoadingHistory={isLoadingHistory}
+          isDeletingAccount={isDeletingAccount}
+          onRestore={handleRestoreHistory}
+          onDeleteAccount={() => void handleDeleteMyAccount()}
+          onClose={() => setShowAccountPanel(false)}
+        />
+      )}
 
       {/* Keyboard Shortcuts Cheat-Sheet Modal */}
       {showShortcuts && (

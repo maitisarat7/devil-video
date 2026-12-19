@@ -2,6 +2,10 @@ import { FONT_WEIGHT_VARIANTS } from "../data/catalog";
 import type { Project, ShapeElementItem } from "../types/studio";
 import { drawAnimatedSampleScene } from "./sampleMediaGen";
 import { buildSrtContent, hexToRgba } from "./time";
+import {
+  evaluateOverlayKeyframes,
+  getClipSourceTime,
+} from "./timelineAnimation";
 
 export interface ClientExportOutput {
   videoUrl: string;
@@ -102,7 +106,7 @@ function drawShapeOnCtx(
 
 /**
  * Render the exact edited project (every clip & slide in project.clips, zoom/pan,
- * watermark removal, shape patterns, badge/image/vignette overlays, drawings,
+ * watermark removal, shape patterns, badge/image/video/vignette overlays, drawings,
  * brand watermark, and styled/rotated/weighted Bengali & English subtitles)
  * in-browser via Canvas + MediaRecorder.
  */
@@ -172,6 +176,7 @@ export async function exportProjectInBrowser(
   await Promise.all(
     clipsToLoad.map(async (clip) => {
       const src =
+        clip.source_url ||
         clip.localUrl ||
         (clip.filename ? `/api/media/uploads/${encodeURIComponent(clip.filename)}` : "");
       if (!src) return;
@@ -192,15 +197,32 @@ export async function exportProjectInBrowser(
     })
   );
 
-  // Preload image overlays
+  // Preload image and video overlays
   const overlayImages = new Map<string, HTMLImageElement>();
+  const overlayVideos = new Map<string, HTMLVideoElement>();
   await Promise.all(
     project.overlays.map(async (ov) => {
-      if (ov.kind !== "image") return;
+      if (ov.kind !== "image" && ov.kind !== "video") return;
       const src =
         ov.localUrl ||
         (ov.filename ? `/api/media/uploads/${encodeURIComponent(ov.filename)}` : "");
       if (!src) return;
+      if (ov.kind === "video") {
+        const video = document.createElement("video");
+        video.src = src;
+        video.muted = true;
+        video.loop = true;
+        video.playsInline = true;
+        video.crossOrigin = "anonymous";
+        await new Promise<void>((resolve) => {
+          const done = () => resolve();
+          video.onloadeddata = done;
+          video.onerror = done;
+          window.setTimeout(done, 2500);
+        });
+        if (video.readyState >= 2) overlayVideos.set(ov.id, video);
+        return;
+      }
       const img = new Image();
       img.crossOrigin = "anonymous";
       await new Promise<void>((resolve) => {
@@ -252,7 +274,10 @@ export async function exportProjectInBrowser(
       clipsToLoad[clipsToLoad.length - 1] ??
       null;
     const activeVideo = activeClip ? clipVideos.get(activeClip.id) : undefined;
-    const clipLocalSec = activeClip ? Math.max(0, t - activeClip.start) : t;
+    const clipTimelineSec = activeClip ? Math.max(0, t - activeClip.start) : t;
+    const clipLocalSec = activeClip
+      ? getClipSourceTime(activeClip, clipTimelineSec)
+      : t;
     const vidDur =
       activeVideo && Number.isFinite(activeVideo.duration) && activeVideo.duration > 0
         ? activeVideo.duration
@@ -262,7 +287,7 @@ export async function exportProjectInBrowser(
     );
 
     if (activeVideo && activeClip && videoStillActive) {
-      if (allowContinuousPlay) {
+      if (allowContinuousPlay && !(activeClip.speed_curve?.length)) {
         if (activeVideo.paused) {
           await seekVideoFrame(activeVideo, clipLocalSec);
           activeVideo.play().catch(() => {});
@@ -281,6 +306,27 @@ export async function exportProjectInBrowser(
         vid.pause();
       }
     });
+    for (const overlay of project.overlays) {
+      if (overlay.kind !== "video") continue;
+      const video = overlayVideos.get(overlay.id);
+      if (!video) continue;
+      if (t < overlay.start || t > overlay.end) {
+        video.pause();
+        continue;
+      }
+      const overlayTime = t - overlay.start;
+      if (allowContinuousPlay) {
+        if (video.paused) {
+          await seekVideoFrame(video, overlayTime);
+          video.play().catch(() => undefined);
+        } else if (Math.abs(video.currentTime - overlayTime) > 0.14) {
+          await seekVideoFrame(video, overlayTime);
+        }
+      } else {
+        video.pause();
+        await seekVideoFrame(video, overlayTime);
+      }
+    }
 
     // 2. Compose full frame onto offscreen canvas (use clip bg_color as canvas background when video has ended)
     ctx.save();
@@ -309,29 +355,6 @@ export async function exportProjectInBrowser(
     }
 
     // Background-pinned cover images (cover canvas preserving aspect ratio - never stretched)
-    const activeBgImages = project.overlays.filter(
-      (ov) =>
-        ov.kind === "image" &&
-        ov.is_background &&
-        t >= ov.start &&
-        t <= ov.end &&
-        overlayImages.has(ov.id)
-    );
-    for (const bgOv of activeBgImages) {
-      const bgImg = overlayImages.get(bgOv.id);
-      if (!bgImg) continue;
-      ctx.save();
-      ctx.globalAlpha = (vfx ? vfx.opacity ?? 1 : 1) * bgOv.opacity;
-      const coverScale = Math.max(
-        width / Math.max(1, bgImg.naturalWidth),
-        height / Math.max(1, bgImg.naturalHeight)
-      );
-      const dw = bgImg.naturalWidth * coverScale;
-      const dh = bgImg.naturalHeight * coverScale;
-      ctx.drawImage(bgImg, (width - dw) / 2, (height - dh) / 2, dw, dh);
-      ctx.restore();
-    }
-
     if (activeVideo && activeClip && videoStillActive) {
       // Fit contain preserving aspect ratio inside canvas (never stretched)
       const vw = activeVideo.videoWidth || width;
@@ -343,7 +366,7 @@ export async function exportProjectInBrowser(
     } else if (activeClip?.sample_scene && videoStillActive) {
       // Built-in real animated sample video scenes during source_duration
       drawAnimatedSampleScene(ctx, activeClip.sample_scene, clipLocalSec, width, height);
-    } else if (activeClip && !activeVideo && !activeClip.sample_scene && activeBgImages.length === 0) {
+    } else if (activeClip && !activeVideo && !activeClip.sample_scene) {
       const grad = ctx.createLinearGradient(0, 0, width, height);
       grad.addColorStop(0, activeClip.bg_color || "#161d2b");
       grad.addColorStop(0.55, "#12151c");
@@ -444,9 +467,13 @@ export async function exportProjectInBrowser(
       ctx.restore();
     }
 
-    // Foreground Overlays (vignette, image, badge; background images already painted beneath)
-    for (const ov of project.overlays) {
-      if (t < ov.start || t > ov.end || ov.is_background) continue;
+    // Canvas overlays
+    for (const rawOverlay of project.overlays) {
+      const ov = {
+        ...rawOverlay,
+        ...evaluateOverlayKeyframes(rawOverlay, t - rawOverlay.start),
+      };
+      if (t < ov.start || t > ov.end) continue;
       if (ov.kind === "vignette") {
         const vig = ctx.createRadialGradient(
           width / 2,
@@ -468,10 +495,15 @@ export async function exportProjectInBrowser(
         ctx.translate(ox, oy);
         ctx.rotate(((ov.rotation || 0) * Math.PI) / 180);
         const img = overlayImages.get(ov.id);
+        const overlayVideo = overlayVideos.get(ov.id);
         if (ov.kind === "image" && img) {
           const iw = (ov.width / 100) * width;
           const ih = iw * (img.naturalHeight / Math.max(1, img.naturalWidth));
           ctx.drawImage(img, -iw / 2, -ih / 2, iw, ih);
+        } else if (ov.kind === "video" && overlayVideo) {
+          const vw = (ov.width / 100) * width;
+          const vh = vw * (overlayVideo.videoHeight / Math.max(1, overlayVideo.videoWidth));
+          ctx.drawImage(overlayVideo, -vw / 2, -vh / 2, vw, vh);
         } else {
           const fs = Math.max(12, Math.round((ov.font_size ? ov.font_size * 0.85 : (ov.width / 18) * 16)));
           const weight = ov.bold === false ? "400" : "700";
@@ -721,6 +753,7 @@ export async function exportProjectInBrowser(
       }
     } finally {
       clipVideos.forEach((v) => v.pause());
+      overlayVideos.forEach((v) => v.pause());
     }
 
     const blob = await new Promise<Blob>((resolve) => {

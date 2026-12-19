@@ -94,9 +94,23 @@ class ShapeElementItem(BaseModel):
     group_id: Optional[str] = None
 
 
+class OverlayKeyframe(BaseModel):
+    time: float = Field(ge=0.0)
+    x: float = Field(ge=0.0, le=100.0)
+    y: float = Field(ge=0.0, le=100.0)
+    width: float = Field(ge=4.0, le=100.0)
+    opacity: float = Field(ge=0.05, le=1.0)
+    rotation: float = Field(ge=-180.0, le=180.0)
+
+
+class SpeedCurvePoint(BaseModel):
+    position: float = Field(ge=0.0, le=1.0)
+    speed: float = Field(ge=0.25, le=4.0)
+
+
 class OverlayItem(BaseModel):
     id: str
-    kind: Literal["badge", "image", "vignette"] = "badge"
+    kind: Literal["badge", "image", "video", "vignette"] = "badge"
     preset_id: Optional[str] = None
     label: str = "LIVE"
     filename: str = ""
@@ -119,6 +133,7 @@ class OverlayItem(BaseModel):
     animation: Optional[str] = None
     is_background: Optional[bool] = None
     fit_mode: Optional[Literal["contain", "cover"]] = None
+    keyframes: list[OverlayKeyframe] = Field(default_factory=list)
     start: float = Field(default=0.0, ge=0.0)
     end: float = Field(default=12.0, ge=0.1)
     group_id: Optional[str] = None
@@ -164,9 +179,11 @@ class VideoClipItem(BaseModel):
     id: str
     label: str
     filename: str = ""
+    source_url: Optional[str] = None
     start: float = Field(default=0.0, ge=0.0)
     duration: float = Field(default=5.0, ge=0.2)
     source_duration: Optional[float] = Field(default=None, ge=0.0)
+    speed_curve: list[SpeedCurvePoint] = Field(default_factory=list)
     sample_scene: Optional[str] = None
     bg_color: str = "#161b26"
     transition: str = "none"
@@ -324,18 +341,51 @@ class MediaAssetRecord(BaseModel):
     id: str
     user_id: str
     r2_key: str
+    original_name: str = ""
     file_size_bytes: int = 0
     mime_type: str = "application/octet-stream"
     created_at: str = ""
 
 
+class StockVideoItem(BaseModel):
+    id: int
+    tags: str
+    duration: float
+    thumbnail_url: str
+    video_url: str
+    page_url: str
+    user: str
+    width: int = 0
+    height: int = 0
+
+
+class StockVideosResponse(BaseModel):
+    total: int
+    total_hits: int
+    page: int
+    per_page: int
+    videos: list[StockVideoItem]
+
+
+class ProjectHistoryEntry(BaseModel):
+    id: str
+    project_id: str
+    project_title: str
+    created_at: str
+
+
 class AuthSessionStatusResponse(BaseModel):
     authenticated: bool
-    cloud_configured: bool
+    database_configured: bool
     r2_configured: bool
     require_auth: bool
     profile: Optional[UserProfile] = None
     feature_flags: FeatureFlagsConfig = Field(default_factory=FeatureFlagsConfig)
+
+
+class PasswordAuthRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=320, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+    password: str = Field(min_length=8, max_length=128)
 
 
 class AdminUserPatch(BaseModel):

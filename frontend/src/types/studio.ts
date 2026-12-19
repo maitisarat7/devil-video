@@ -1,5 +1,7 @@
 import type { FontWeightId } from "../data/catalog";
 
+export const MEDIA_LIBRARY_DRAG_TYPE = "application/x-devil-video-media";
+
 export interface CaptionSegment {
   id: string;
   start: number;
@@ -107,7 +109,7 @@ export interface ShapeElementItem {
 
 export interface OverlayItem {
   id: string;
-  kind: "badge" | "image" | "vignette";
+  kind: "badge" | "image" | "video" | "vignette";
   preset_id?: string;
   label: string;
   filename: string;
@@ -131,9 +133,24 @@ export interface OverlayItem {
   animation?: string;
   is_background?: boolean;
   fit_mode?: "contain" | "cover";
+  keyframes?: OverlayKeyframe[];
   start: number;
   end: number;
   group_id?: string | null;
+}
+
+export interface OverlayKeyframe {
+  time: number;
+  x: number;
+  y: number;
+  width: number;
+  opacity: number;
+  rotation: number;
+}
+
+export interface SpeedCurvePoint {
+  position: number;
+  speed: number;
 }
 
 export interface DrawStrokeItem {
@@ -177,10 +194,12 @@ export interface VideoClipItem {
   id: string;
   label: string;
   filename: string;
+  source_url?: string;
   localUrl?: string;
   start: number;
   duration: number;
   source_duration?: number;
+  speed_curve?: SpeedCurvePoint[];
   sample_scene?: string;
   bg_color?: string;
   transition?: string;
@@ -290,10 +309,31 @@ export interface MediaLibraryItem {
   sfx_id?: string;
   music_id?: string;
   url?: string;
+  sourceUrl?: string;
   thumbnailUrl?: string;
   filename?: string;
   bg_color?: string;
   gradient?: string;
+}
+
+export interface StockVideoItem {
+  id: number;
+  tags: string;
+  duration: number;
+  thumbnail_url: string;
+  video_url: string;
+  page_url: string;
+  user: string;
+  width: number;
+  height: number;
+}
+
+export interface StockVideosResponse {
+  total: number;
+  total_hits: number;
+  page: number;
+  per_page: number;
+  videos: StockVideoItem[];
 }
 
 export interface UserProfile {
@@ -310,14 +350,22 @@ export interface MediaAssetRecord {
   id: string;
   user_id: string;
   r2_key: string;
+  original_name: string;
   file_size_bytes: number;
   mime_type: string;
   created_at: string;
 }
 
+export interface ProjectHistoryEntry {
+  id: string;
+  project_id: string;
+  project_title: string;
+  created_at: string;
+}
+
 export interface AuthSessionStatusResponse {
   authenticated: boolean;
-  cloud_configured: boolean;
+  database_configured: boolean;
   r2_configured: boolean;
   require_auth: boolean;
   profile: UserProfile | null;

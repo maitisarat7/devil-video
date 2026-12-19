@@ -11,11 +11,11 @@ import {
   Pencil,
   Play,
   Redo2,
-  Save,
   Shield,
   Sparkles,
   Undo2,
   Upload,
+  UserRound,
 } from "lucide-react";
 import type { Project, ProjectSummary, UserProfile } from "../types/studio";
 import { formatTimecode } from "../utils/time";
@@ -36,9 +36,9 @@ interface TopBarProps {
   onUploadFile?: (file: File) => void;
   onCreateDemo: () => void;
   onRenameProject: (name: string) => void;
-  onSaveProject: () => void;
   onOpenExportSettings: () => void;
   userProfile?: UserProfile | null;
+  onOpenUserPanel?: () => void;
   onOpenAuth?: () => void;
   onOpenAdmin?: () => void;
   onSignOut?: () => void;
@@ -59,9 +59,9 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenNewProject,
   onCreateDemo,
   onRenameProject,
-  onSaveProject,
   onOpenExportSettings,
   userProfile = null,
+  onOpenUserPanel,
   onOpenAuth,
   onOpenAdmin,
   onSignOut,
@@ -223,7 +223,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         </div>
       </div>
 
-      {/* Right: Clean Cursor/Shortcuts + Import + Save Project + Purple Export */}
+      {/* Right: Editor tools, account controls, and export */}
       <div className="flex items-center gap-2 shrink-0">
         <div className="hidden md:flex items-center bg-[#1b1b2e] border border-[#2c2c48] rounded-lg p-0.5">
           <button
@@ -273,6 +273,15 @@ export const TopBar: React.FC<TopBarProps> = ({
               {(userProfile.storage_used_bytes / (1024 * 1024)).toFixed(0)}/
               {Math.round(userProfile.storage_limit_bytes / (1024 * 1024))}MB
             </span>
+            <button
+              type="button"
+              data-testid="topbar-user-panel-btn"
+              onClick={onOpenUserPanel}
+              title="Open account and project history"
+              className="p-0.5 text-zinc-400 hover:text-white"
+            >
+              <UserRound className="w-3.5 h-3.5" />
+            </button>
             {userProfile.role === "admin" && (
               <button
                 type="button"
@@ -312,7 +321,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               type="button"
               data-testid="topbar-signin-btn"
               onClick={onOpenAuth}
-              title="Sign in with Supabase Auth"
+              title="Sign in to your account"
               className="px-2.5 py-1.5 rounded-lg bg-[#1b1b2e] hover:bg-[#24243e] border border-[#2c2c48] text-xs font-medium text-zinc-200 flex items-center gap-1.5 transition"
             >
               <LogIn className="w-3.5 h-3.5 text-[#a29bfe]" />
@@ -320,16 +329,6 @@ export const TopBar: React.FC<TopBarProps> = ({
             </button>
           </div>
         )}
-
-        <button
-          type="button"
-          data-testid="save-project-btn"
-          onClick={onSaveProject}
-          className="px-3 py-1.5 rounded-lg bg-[#1b1b2e] hover:bg-[#24243e] border border-[#2c2c48] text-xs font-medium text-zinc-100 flex items-center gap-1.5 transition"
-        >
-          <Save className="w-3.5 h-3.5 text-zinc-300" />
-          <span>Save Project</span>
-        </button>
 
         <button
           type="button"
