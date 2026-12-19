@@ -36,7 +36,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
       <div
         data-testid="new-project-modal"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg rounded-2xl border border-white/10 bg-[#181b22] shadow-2xl p-5 space-y-4"
+        className="w-full max-w-lg max-h-[90dvh] overflow-y-auto rounded-2xl border border-white/10 bg-[#181b22] shadow-2xl p-4 sm:p-5 space-y-4"
       >
         <div className="flex items-center justify-between">
           <div>

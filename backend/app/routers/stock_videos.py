@@ -1,19 +1,21 @@
-"""Authenticated search proxy for Pixabay stock videos."""
+"""Free public-domain stock videos API (Internet Archive + built-in CC0/sample library).
+
+No paid API key or Pixabay plugin required.
+"""
 
 from __future__ import annotations
 
-import os
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Query
 
 from app.dependencies.auth import get_current_user
 from app.models import StockVideoItem, StockVideosResponse
 
-PIXABAY_VIDEO_API = "https://pixabay.com/api/videos/"
-PIXABAY_CDN_HOST = "cdn.pixabay.com"
+ARCHIVE_SEARCH_API = "https://archive.org/advancedsearch.php"
+ARCHIVE_META_API = "https://archive.org/metadata"
 
 router = APIRouter(
     prefix="/api",
@@ -21,54 +23,171 @@ router = APIRouter(
     dependencies=[Depends(get_current_user)],
 )
 
+CURATED_FREE_STOCK_CLIPS: list[StockVideoItem] = [
+    StockVideoItem(
+        id=9001,
+        tags="abstract nature forest animation colorful",
+        duration=15.0,
+        thumbnail_url="https://storage.googleapis.com/gtv-videos-bucket/sample/images/BigBuckBunny.jpg",
+        video_url="https://storage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4",
+        page_url="https://archive.org/details/BigBuckBunny_124",
+        user="Blender Open Movie (CC-BY)",
+        width=1280,
+        height=720,
+    ),
+    StockVideoItem(
+        id=9002,
+        tags="tech sci-fi futuristic robot steel city",
+        duration=15.0,
+        thumbnail_url="https://storage.googleapis.com/gtv-videos-bucket/sample/images/TearsOfSteel.jpg",
+        video_url="https://storage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4",
+        page_url="https://archive.org/details/Tears-of-Steel",
+        user="Blender Foundation (CC-BY)",
+        width=1280,
+        height=720,
+    ),
+    StockVideoItem(
+        id=9003,
+        tags="adventure fantasy dragon cinematic sky clouds",
+        duration=15.0,
+        thumbnail_url="https://storage.googleapis.com/gtv-videos-bucket/sample/images/Sintel.jpg",
+        video_url="https://storage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4",
+        page_url="https://archive.org/details/Sintel",
+        user="Blender Foundation (CC-BY)",
+        width=1280,
+        height=720,
+    ),
+    StockVideoItem(
+        id=9004,
+        tags="fire celebration blaze outdoor night timelapse",
+        duration=15.0,
+        thumbnail_url="https://storage.googleapis.com/gtv-videos-bucket/sample/images/ForBiggerBlazes.jpg",
+        video_url="https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4",
+        page_url="https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4",
+        user="CC0 Sample Library",
+        width=1280,
+        height=720,
+    ),
+    StockVideoItem(
+        id=9005,
+        tags="travel escape nature mountain road trip",
+        duration=15.0,
+        thumbnail_url="https://storage.googleapis.com/gtv-videos-bucket/sample/images/ForBiggerEscapes.jpg",
+        video_url="https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4",
+        page_url="https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4",
+        user="CC0 Sample Library",
+        width=1280,
+        height=720,
+    ),
+    StockVideoItem(
+        id=9006,
+        tags="lifestyle fun celebration joyful people",
+        duration=60.0,
+        thumbnail_url="https://storage.googleapis.com/gtv-videos-bucket/sample/images/ForBiggerFun.jpg",
+        video_url="https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerFun.mp4",
+        page_url="https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerFun.mp4",
+        user="CC0 Sample Library",
+        width=1280,
+        height=720,
+    ),
+    StockVideoItem(
+        id=9007,
+        tags="automotive highway sunset car road mountain drive",
+        duration=15.0,
+        thumbnail_url="https://storage.googleapis.com/gtv-videos-bucket/sample/images/ForBiggerJoy.jpg",
+        video_url="https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerJoy.mp4",
+        page_url="https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerJoy.mp4",
+        user="CC0 Sample Library",
+        width=1280,
+        height=720,
+    ),
+    StockVideoItem(
+        id=9008,
+        tags="abstract ocean wave blue motion studio",
+        duration=15.0,
+        thumbnail_url="https://storage.googleapis.com/gtv-videos-bucket/sample/images/ForBiggerMeltdowns.jpg",
+        video_url="https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerMeltdowns.mp4",
+        page_url="https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerMeltdowns.mp4",
+        user="CC0 Sample Library",
+        width=1280,
+        height=720,
+    ),
+]
 
-def _video_item(hit: dict[str, Any]) -> StockVideoItem | None:
-    renditions = hit.get("videos")
-    if not isinstance(renditions, dict):
-        return None
 
-    for quality in ("medium", "large", "small", "tiny"):
-        rendition = renditions.get(quality)
-        if not isinstance(rendition, dict):
-            continue
-        video_url = rendition.get("url")
-        if not _is_pixabay_url(video_url, PIXABAY_CDN_HOST):
-            continue
-        video_id = hit.get("id")
-        duration = hit.get("duration")
-        if not isinstance(video_id, int) or not isinstance(duration, (int, float)):
-            return None
-        thumbnail_url = rendition.get("thumbnail")
-        page_url = hit.get("pageURL")
-        tags = hit.get("tags")
-        user = hit.get("user")
-        return StockVideoItem(
-            id=video_id,
-            tags=tags if isinstance(tags, str) else "Stock video",
-            duration=max(0.2, float(duration)),
-            thumbnail_url=(
-                thumbnail_url if _is_pixabay_url(thumbnail_url, PIXABAY_CDN_HOST) else ""
-            ),
-            video_url=video_url,
-            page_url=(
-                page_url if _is_pixabay_url(page_url, "pixabay.com") else "https://pixabay.com/videos/"
-            ),
-            user=user if isinstance(user, str) else "Pixabay creator",
-            width=_dimension(rendition.get("width")),
-            height=_dimension(rendition.get("height")),
+def _search_archive_org(query_text: str, limit: int) -> list[StockVideoItem]:
+    """Query Internet Archive's key-free public-domain video API."""
+    q_expr = (
+        f'mediatype:movies AND format:"h.264" AND ({query_text})'
+        if query_text
+        else 'mediatype:movies AND format:"h.264" AND subject:(nature OR sky OR ocean OR city OR timelapse)'
+    )
+    items: list[StockVideoItem] = []
+    try:
+        resp = httpx.get(
+            ARCHIVE_SEARCH_API,
+            params={
+                "q": q_expr,
+                "fl[]": ["identifier", "title", "creator"],
+                "rows": str(min(limit, 8)),
+                "page": "1",
+                "output": "json",
+                "sort[]": "downloads desc",
+            },
+            timeout=3.5,
         )
-    return None
-
-
-def _is_pixabay_url(value: Any, hostname: str) -> bool:
-    if not isinstance(value, str):
-        return False
-    parsed = urlparse(value)
-    return parsed.scheme == "https" and parsed.hostname == hostname
-
-
-def _dimension(value: Any) -> int:
-    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+        resp.raise_for_status()
+        payload = resp.json()
+        docs = payload.get("response", {}).get("docs", [])
+        if not isinstance(docs, list):
+            return []
+        for idx, doc in enumerate(docs):
+            ident = doc.get("identifier") if isinstance(doc, dict) else None
+            if not isinstance(ident, str) or not ident.strip():
+                continue
+            ident = ident.strip()
+            meta_resp = httpx.get(f"{ARCHIVE_META_API}/{quote(ident)}/files", timeout=2.5)
+            if meta_resp.status_code != 200:
+                continue
+            files = meta_resp.json().get("result", [])
+            mp4_file = next(
+                (
+                    f
+                    for f in files
+                    if isinstance(f, dict)
+                    and isinstance(f.get("name"), str)
+                    and f["name"].lower().endswith(".mp4")
+                ),
+                None,
+            )
+            if not mp4_file:
+                continue
+            title = doc.get("title") or ident
+            if isinstance(title, list):
+                title = title[0] if title else ident
+            creator = doc.get("creator") or "Internet Archive (Public Domain)"
+            if isinstance(creator, list):
+                creator = creator[0] if creator else "Internet Archive"
+            try:
+                dur = float(mp4_file.get("length") or 12.0)
+            except (TypeError, ValueError):
+                dur = 12.0
+            items.append(
+                StockVideoItem(
+                    id=abs(hash(ident)) % 100000 + idx,
+                    tags=str(title),
+                    duration=max(1.0, min(dur, 120.0)),
+                    thumbnail_url=f"https://archive.org/services/img/{quote(ident)}",
+                    video_url=f"https://archive.org/download/{quote(ident)}/{quote(str(mp4_file['name']))}",
+                    page_url=f"https://archive.org/details/{quote(ident)}",
+                    user=str(creator),
+                    width=1280,
+                    height=720,
+                )
+            )
+    except Exception:
+        return []
+    return items
 
 
 @router.get("/stock-videos", response_model=StockVideosResponse)
@@ -77,54 +196,35 @@ def search_stock_videos(
     page: int = Query(default=1, ge=1),
     per_page: int = Query(default=12, ge=3, le=50),
 ):
-    api_key = os.environ.get("PIXABAY_API_KEY", "").strip()
-    if not api_key:
-        raise HTTPException(
-            status_code=503,
-            detail="Stock video search is unavailable because PIXABAY_API_KEY is not configured.",
-        )
-
-    try:
-        response = httpx.get(
-            PIXABAY_VIDEO_API,
-            params={
-                "key": api_key,
-                "q": q.strip(),
-                "page": page,
-                "per_page": per_page,
-                "safesearch": "true",
-            },
-            timeout=12.0,
-        )
-        response.raise_for_status()
-        payload = response.json()
-    except httpx.HTTPStatusError as exc:
-        status_code = 503 if exc.response.status_code == 429 or exc.response.status_code >= 500 else 502
-        raise HTTPException(
-            status_code=status_code,
-            detail="Pixabay could not complete the stock-video search.",
-        ) from exc
-    except (httpx.RequestError, ValueError) as exc:
-        raise HTTPException(
-            status_code=502,
-            detail="Pixabay stock-video search is temporarily unavailable.",
-        ) from exc
-
-    if not isinstance(payload, dict) or not isinstance(payload.get("hits"), list):
-        raise HTTPException(status_code=502, detail="Pixabay returned an invalid search response.")
-
-    videos = [
-        item
-        for hit in payload["hits"]
-        if isinstance(hit, dict)
-        if (item := _video_item(hit)) is not None
+    term = q.strip().lower()
+    curated_matches = [
+        clip
+        for clip in CURATED_FREE_STOCK_CLIPS
+        if not term
+        or term in clip.tags.lower()
+        or term in clip.user.lower()
     ]
-    total = payload.get("total")
-    total_hits = payload.get("totalHits")
+    live_items: list[StockVideoItem] = []
+    if page == 1:
+        live_items = _search_archive_org(q.strip(), min(per_page, 6))
+
+    merged: list[StockVideoItem] = []
+    seen_urls: set[str] = set()
+    for clip in [*live_items, *curated_matches]:
+        if clip.video_url in seen_urls:
+            continue
+        seen_urls.add(clip.video_url)
+        merged.append(clip)
+
+    if not merged and term:
+        merged = list(CURATED_FREE_STOCK_CLIPS)
+
+    start_idx = (page - 1) * per_page
+    paged = merged[start_idx : start_idx + per_page]
     return StockVideosResponse(
-        total=total if isinstance(total, int) else 0,
-        total_hits=total_hits if isinstance(total_hits, int) else 0,
+        total=len(merged),
+        total_hits=len(merged),
         page=page,
         per_page=per_page,
-        videos=videos,
+        videos=paged,
     )

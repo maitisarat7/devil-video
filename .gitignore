@@ -11,6 +11,14 @@ backend/data/
 frontend/node_modules/
 frontend/dist/
 frontend/.vite/
+# Ignore Windows executable releases & PyInstaller artifacts
+*.exe
+releases/
+desktop/dist/
+desktop/build/
+backend/dist/
+backend/build/
+*.spec
 
 # Local media & project artifacts
 uploads/*

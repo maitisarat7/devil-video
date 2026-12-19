@@ -34,7 +34,13 @@ import { InspectorPanel } from "./components/InspectorPanel";
 import { LeftRail, type StudioTab } from "./components/LeftRail";
 import { NewProjectModal } from "./components/NewProjectModal";
 import { RightInspector, type RightInspectorTab } from "./components/RightInspector";
+import { StoriesModal } from "./components/StoriesModal";
 import { TopBar } from "./components/TopBar";
+import {
+  DEFAULT_LAYOUT_PREFS,
+  UserDashboardPage,
+} from "./components/UserDashboardPage";
+import { UserGuideModal } from "./components/UserGuideModal";
 import { VideoPreview } from "./components/VideoPreview";
 import { VOICE_CATALOG, type VideoEffectPreset } from "./data/catalog";
 import { buildRealDefaultMediaLibrary } from "./utils/sampleMediaGen";
@@ -58,8 +64,10 @@ import type {
   ShapeElementItem,
   SubtitleStyle,
   TransitionConfig,
+  UserLayoutPreferences,
   UserProfile,
   VideoClipItem,
+  VideoColorFilter,
   VideoEffectConfig,
   VoiceoverTrackItem,
   WatermarkRemovalRegion,
@@ -218,7 +226,50 @@ export function App() {
   const [rightTab, setRightTab] = useState<RightInspectorTab>("video");
   const [selectedCutIndex, setSelectedCutIndex] = useState<number | null>(null);
   const [selectedEffectPreset, setSelectedEffectPreset] = useState<VideoEffectPreset | null>(null);
-  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [inspectorOpen, setInspectorOpen] = useState(() =>
+    typeof window === "undefined" ? true : window.innerWidth >= 768
+  );
+  const [layoutPrefs, setLayoutPrefs] = useState<UserLayoutPreferences>(() => {
+    try {
+      const raw = window.localStorage.getItem("devil_video_layout_prefs_v1");
+      if (raw) {
+        return { ...DEFAULT_LAYOUT_PREFS, ...JSON.parse(raw) };
+      }
+    } catch {
+      // Ignore invalid stored layout preferences
+    }
+    return DEFAULT_LAYOUT_PREFS;
+  });
+  const handleChangeLayoutPrefs = useCallback((next: UserLayoutPreferences) => {
+    setLayoutPrefs(next);
+    try {
+      window.localStorage.setItem("devil_video_layout_prefs_v1", JSON.stringify(next));
+    } catch {
+      // Ignore storage quota issues
+    }
+  }, []);
+  const [easyMode, setEasyMode] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem("white_devil_easy_mode_v1");
+      return saved === null ? true : saved === "true";
+    } catch {
+      return true;
+    }
+  });
+  const toggleEasyMode = useCallback(() => {
+    setEasyMode((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem("white_devil_easy_mode_v1", String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+  const [rightPanelOpen, setRightPanelOpen] = useState(
+    () => layoutPrefs.showPropertiesByDefault
+  );
   const [toolMode, setToolMode] = useState<"select" | "hand">("select");
 
   const [history, setHistory] = useState<Project[]>([]);
@@ -234,6 +285,8 @@ export function App() {
   const [selectedItems, setSelectedItems] = useState<SelectedTimelineItem[]>([]);
   const [clipboard, setClipboard] = useState<ClipboardItem>(null);
   const [showShortcuts, setShowShortcuts] = useState(false);
+  const [showStoriesModal, setShowStoriesModal] = useState(false);
+  const [showGuideModal, setShowGuideModal] = useState(false);
   const [showNewProjectModal, setShowNewProjectModal] = useState(false);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [showAccountPanel, setShowAccountPanel] = useState(false);
@@ -252,7 +305,7 @@ export function App() {
     free_user_server_export_enabled: false,
   });
 
-  const navigateTo = useCallback((path: "/" | "/admin") => {
+  const navigateTo = useCallback((path: "/" | "/admin" | "/dashboard") => {
     if (window.location.pathname !== path) {
       window.history.pushState({}, "", path);
     }
@@ -778,7 +831,34 @@ export function App() {
     pushEdit((p) => ({ ...p, transition }), (n) => ({ transition: n.transition }));
 
   const handleChangeClips = (clips: VideoClipItem[]) =>
-    pushEdit((p) => ({ ...p, clips }), (n) => ({ clips: n.clips }));
+    pushEdit(
+      (p) => {
+        let cursor = 0;
+        const normalized = clips.map((c) => {
+          const dur = Math.max(0.5, Number((c.duration || 5).toFixed(2)));
+          const item = { ...c, start: Number(cursor.toFixed(2)), duration: dur };
+          cursor += dur;
+          return item;
+        });
+        const totalDur = Math.max(0.5, Number(cursor.toFixed(2)));
+        const nextTrimEnd =
+          p.trim_end <= 0 ||
+          p.trim_end > totalDur ||
+          Math.abs(p.trim_end - p.metadata.duration) < 0.25
+            ? totalDur
+            : Number(Math.min(totalDur, Math.max(0.5, p.trim_end)).toFixed(2));
+        return {
+          ...p,
+          clips: normalized,
+          trim_end: nextTrimEnd,
+          metadata: { ...p.metadata, duration: totalDur },
+        };
+      },
+      (n) => ({
+        clips: n.clips,
+        trim_end: n.trim_end,
+      })
+    );
 
   const handleResizeClip = useCallback(
     (clipId: string, newDuration: number, nextSourceOffset?: number) => {
@@ -805,7 +885,10 @@ export function App() {
             return item;
           });
           const totalDur = Number(Math.max(0.5, cursor).toFixed(2));
-          const trimWasFull = Math.abs(prev.trim_end - prevTotal) < 0.08;
+          const trimWasFull =
+            prev.trim_end <= 0 ||
+            prev.trim_end > totalDur ||
+            Math.abs(prev.trim_end - prevTotal) < 0.25;
           const nextTrimEnd = trimWasFull
             ? totalDur
             : Number(
@@ -920,6 +1003,24 @@ export function App() {
     pushEdit(
       (p) => ({ ...p, normalize_audio }),
       (n) => ({ normalize_audio: n.normalize_audio })
+    );
+
+  const handleChangeVideoFilter = (video_filter: VideoColorFilter) =>
+    pushEdit(
+      (p) => ({ ...p, video_filter }),
+      (n) => ({ video_filter: n.video_filter })
+    );
+
+  const handleChangeAudioDenoise = (
+    audio_denoise: boolean,
+    audio_denoise_strength: number
+  ) =>
+    pushEdit(
+      (p) => ({ ...p, audio_denoise, audio_denoise_strength }),
+      (n) => ({
+        audio_denoise: n.audio_denoise,
+        audio_denoise_strength: n.audio_denoise_strength,
+      })
     );
 
   const handleChangeVideoEffect = (video_effect: VideoEffectConfig | null) => {
@@ -1316,6 +1417,7 @@ export function App() {
       if (!item) {
         setSelectedItem(null);
         setSelectedItems([]);
+        setRightPanelOpen(false);
         return;
       }
       if (additive) {
@@ -1338,6 +1440,7 @@ export function App() {
             }
           }
           setSelectedItem(next.length > 0 ? next[next.length - 1] : null);
+          setRightPanelOpen(next.length > 0);
           return next;
         });
         return;
@@ -1347,6 +1450,7 @@ export function App() {
       setSelectedItems(expanded);
       setSelectedCutIndex(null);
       setRightTab((t) => (t === "export" || t === "transition" ? "video" : t));
+      setRightPanelOpen(true);
     },
     [expandGroupMembers, project]
   );
@@ -1372,6 +1476,7 @@ export function App() {
     }
     setSelectedItems(all);
     setSelectedItem(all[all.length - 1]);
+    setRightPanelOpen(true);
     showToast("success", `Selected ${all.length} canvas item(s). Press Ctrl+G to group.`);
   }, [project.elements, project.overlays, project.captions, currentTime, showToast]);
 
@@ -2006,6 +2111,7 @@ export function App() {
         setShowShortcuts(false);
         setSelectedItem(null);
         setSelectedItems([]);
+        setRightPanelOpen(false);
       }
     };
 
@@ -2888,15 +2994,20 @@ export function App() {
         if (prev.metadata.duration > 0 && prev.clips.length > 1) return prev;
         const first = prev.clips[0];
         if (!first || (first.filename === "" && !first.localUrl)) return prev;
-        // Preserve custom clip timing if user extended the clip past source video length (e.g., 10s video inside 15s timing)
-        const preservedDur =
-          first.source_duration != null && first.duration > duration
-            ? first.duration
-            : duration;
+        // Preserve user-cropped clip duration & source_offset instead of resetting to full source video length
+        const hasCroppedOrKnownSource =
+          first.source_duration != null ||
+          (first.source_offset || 0) > 0 ||
+          (prev.trim_end > 0 &&
+            first.duration < duration - 0.1 &&
+            Math.abs(first.duration - prev.trim_end) < 0.1);
+        const preservedDur = hasCroppedOrKnownSource ? first.duration : duration;
         const nextClips = prev.clips.map((c, i) =>
           i === 0 ? { ...c, duration: preservedDur, source_duration: duration } : c
         );
-        const totalDur = Math.max(prev.trim_end || 0, preservedDur);
+        const totalDur = hasCroppedOrKnownSource
+          ? Math.max(0.5, preservedDur)
+          : Math.max(prev.trim_end || 0, preservedDur);
         return {
           ...prev,
           trim_end: totalDur,
@@ -2938,6 +3049,101 @@ export function App() {
     );
   }
 
+  if (routePath === "/dashboard") {
+    return (
+      <>
+        <UserDashboardPage
+          userProfile={userProfile}
+          projects={projects}
+          currentProjectId={project.id}
+          mediaLibrary={mediaLibrary}
+          history={historyEntries}
+          layoutPrefs={layoutPrefs}
+          onChangeLayoutPrefs={handleChangeLayoutPrefs}
+          onBackToStudio={() => navigateTo("/")}
+          onSelectProject={handleSelectProject}
+          onNewProject={() => {
+            navigateTo("/");
+            setShowNewProjectModal(true);
+          }}
+          onUseTemplate={(tpl) => {
+            handleCreateBlankProject(tpl.name, tpl.width, tpl.height);
+            navigateTo("/");
+            showToast("success", `Loaded template: ${tpl.name}`);
+          }}
+          onUploadVideoFile={(file) => {
+            handleUploadFile(file);
+          }}
+          onAddMediaToProject={handleAddLibraryMediaToTimeline}
+          onOpenHelp={() => setShowGuideModal(true)}
+          onOpenAdmin={() => navigateTo("/admin")}
+          onSignOut={async () => {
+            try {
+              await logout();
+              setUserProfile(null);
+              navigateTo("/");
+              showToast("success", "Signed out.");
+            } catch (err) {
+              showToast("error", `Could not sign out: ${(err as Error).message}`);
+            }
+          }}
+          onDeleteAccount={handleDeleteMyAccount}
+          onRefreshHistory={async () => {
+            if (!userProfile) return;
+            try {
+              const items = await fetchMyProjectHistory();
+              setHistoryEntries(items);
+            } catch {
+              // ignore when offline
+            }
+          }}
+        />
+        <UserGuideModal
+          isOpen={showGuideModal}
+          onClose={() => setShowGuideModal(false)}
+          onTriggerAction={(act) => {
+            navigateTo("/");
+            if (act.kind === "tab") {
+              setActiveTab(act.tab);
+              setInspectorOpen(true);
+            } else if (act.kind === "rightTab") {
+              setRightTab(act.tab);
+              setRightPanelOpen(true);
+            } else if (act.kind === "stories") {
+              setShowStoriesModal(true);
+            } else if (act.kind === "export") {
+              setRightTab("export");
+              setRightPanelOpen(true);
+            }
+          }}
+        />
+        {toast && (
+          <div
+            className={`fixed top-14 right-4 z-50 px-3.5 py-2 rounded-xl border shadow-2xl text-xs font-medium flex items-center gap-2 ${
+              toast.kind === "error"
+                ? "bg-rose-950/95 border-rose-700 text-rose-100"
+                : "bg-emerald-950/95 border-emerald-700 text-emerald-100"
+            }`}
+          >
+            {toast.kind === "error" ? (
+              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            )}
+            <span>{toast.text}</span>
+            <button
+              type="button"
+              onClick={() => setToast(null)}
+              className="text-zinc-400 hover:text-white ml-1"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+      </>
+    );
+  }
+
   if (routePath === "/admin") {
     return (
       <>
@@ -2960,6 +3166,25 @@ export function App() {
           onAuthSuccess={() => {
             void refreshAuthStatus();
             showToast("success", "Signed in to Video Studio!");
+          }}
+        />
+        <UserGuideModal
+          isOpen={showGuideModal}
+          onClose={() => setShowGuideModal(false)}
+          onTriggerAction={(act) => {
+            navigateTo("/");
+            if (act.kind === "tab") {
+              setActiveTab(act.tab);
+              setInspectorOpen(true);
+            } else if (act.kind === "rightTab") {
+              setRightTab(act.tab);
+              setRightPanelOpen(true);
+            } else if (act.kind === "stories") {
+              setShowStoriesModal(true);
+            } else if (act.kind === "export") {
+              setRightTab("export");
+              setRightPanelOpen(true);
+            }
           }}
         />
         {toast && (
@@ -3003,7 +3228,7 @@ export function App() {
         }
         e.preventDefault();
       }}
-      className="h-screen w-screen overflow-hidden flex flex-col bg-[#0d0d16] text-zinc-100"
+      className="h-dvh w-full overflow-hidden flex flex-col bg-[#0d0d16] text-zinc-100"
     >
       <input
         ref={appendVideoRef}
@@ -3035,12 +3260,33 @@ export function App() {
         onUploadFile={handleUploadFile}
         onCreateDemo={handleCreateDemo}
         onRenameProject={handleRenameProject}
-        onOpenExportSettings={() =>
-          setRightTab((t) => (t === "export" ? "video" : "export"))
-        }
+        onOpenExportSettings={() => {
+          if (rightPanelOpen && rightTab === "export") {
+            setRightPanelOpen(false);
+            setRightTab("video");
+          } else {
+            setRightTab("export");
+            setRightPanelOpen(true);
+          }
+        }}
         userProfile={userProfile}
+        rightPanelOpen={rightPanelOpen}
+        hasSelectedElement={Boolean(selectedItem || selectedItems.length > 0)}
+        easyMode={easyMode}
+        onToggleEasyMode={toggleEasyMode}
+        onToggleProperties={() => setRightPanelOpen((o) => !o)}
         onOpenAuth={() => setShowAuthModal(true)}
         onOpenAdmin={() => navigateTo("/admin")}
+        onOpenDashboard={() => {
+          navigateTo("/dashboard");
+          if (userProfile) {
+            void fetchMyProjectHistory()
+              .then(setHistoryEntries)
+              .catch(() => {});
+          }
+        }}
+        onOpenStories={() => setShowStoriesModal(true)}
+        onOpenHelp={() => setShowGuideModal(true)}
         onOpenUserPanel={() => void handleOpenAccountPanel()}
         onSignOut={async () => {
           try {
@@ -3055,10 +3301,16 @@ export function App() {
         }}
       />
 
-      <div className="flex-1 min-h-0 flex flex-row overflow-hidden">
+      <div
+        className={`flex-1 min-h-0 flex ${
+          layoutPrefs.sidebarSide === "right" ? "flex-row-reverse" : "flex-row"
+        } overflow-hidden relative`}
+      >
         <LeftRail
           activeTab={activeTab}
           inspectorOpen={inspectorOpen}
+          easyMode={easyMode}
+          onToggleEasyMode={toggleEasyMode}
           onSelectTab={(tab) => {
             if (tab === activeTab && inspectorOpen) {
               setInspectorOpen(false);
@@ -3068,6 +3320,13 @@ export function App() {
             }
           }}
         />
+
+        {inspectorOpen && (
+          <div
+            onClick={() => setInspectorOpen(false)}
+            className="md:hidden absolute inset-0 z-30 bg-black/45"
+          />
+        )}
 
         <InspectorPanel
           activeTab={activeTab}
@@ -3132,6 +3391,7 @@ export function App() {
           onClearCutIndex={() => setSelectedCutIndex(null)}
           onSelectElementItem={(target) => handleSelectItem(target, false)}
           selectedEffectId={selectedEffectPreset?.id ?? null}
+          onChangeVideoFilter={handleChangeVideoFilter}
           onSelectEffectPreset={(preset) => {
             handleSelectItem(null, false);
             setSelectedCutIndex(null);
@@ -3142,6 +3402,7 @@ export function App() {
             }
             setSelectedEffectPreset(preset);
             setRightTab("effect");
+            setRightPanelOpen(true);
           }}
           onSwitchTab={(tab) => {
             setActiveTab(tab);
@@ -3177,6 +3438,7 @@ export function App() {
             onSeek={handleSeek}
             onDetectedDuration={handleDetectedDuration}
             onChangeStyle={handleChangeStyle}
+            onChangeClips={handleChangeClips}
             onChangeCaptions={handleChangeCaptions}
             onChangeCanvasTransform={handleChangeCanvasTransform}
             onChangeCanvasSize={handleChangeCanvasSize}
@@ -3189,62 +3451,73 @@ export function App() {
           />
         </main>
 
-        <RightInspector
-          project={project}
-          currentTime={currentTime}
-          activeTab={rightTab}
-          selectedItem={selectedItem}
-          selectedCount={selectedItems.length}
-          selectedCutIndex={selectedCutIndex}
-          availableFonts={capabilities?.bengali_fonts ?? []}
-          backendOnline={backendOnline}
-          capabilities={capabilities}
-          isBusy={isBusy}
-          exportProgress={exportProgress}
-          lastExport={lastExport}
-          onSelectTab={(t) => {
-            if (t !== "transition") setSelectedCutIndex(null);
-            setRightTab(t);
-          }}
-          onClearSelection={() => {
-            handleSelectItem(null, false);
-            setSelectedCutIndex(null);
-          }}
-          onSeek={handleSeek}
-          onChangeClips={handleChangeClips}
-          onResizeClip={handleResizeClip}
-          onChangeCaptions={handleChangeCaptions}
-          onChangeVoiceovers={handleChangeVoiceovers}
-          onChangeMusicTracks={handleChangeMusicTracks}
-          onChangeElements={handleChangeElements}
-          onChangeOverlays={handleChangeOverlays}
-          onAddOverlayAsNextSlide={handleAddOverlayAsNextSlide}
-          onChangeCanvasTransform={handleChangeCanvasTransform}
-          onChangeCanvasSize={handleChangeCanvasSize}
-          onChangeStyle={handleChangeStyle}
-          onChangeTransition={handleChangeTransition}
-          onTrimChange={handleTrimChange}
-          onToggleNormalizeAudio={handleToggleNormalizeAudio}
-          onReplayAnimation={() => setAnimReplayKey((k) => k + 1)}
-          onPreviewTransition={(xfade) =>
-            setPreviewTx(!xfade || xfade === "none" ? null : { xfade, key: Date.now() })
-          }
-          onOpenLeftTransitions={() => {
-            setActiveTab("transitions");
-            setInspectorOpen(true);
-          }}
-          onRemoveSilence={handleRemoveSilence}
-          onRevertSource={handleRevertSource}
-          onSplitCaptionAtPlayhead={handleSplitCaptionAtPlayhead}
-          onDuplicateSelected={handleDuplicateSelected}
-          onDeleteSelected={handleDeleteSelected}
-          onGroupSelected={handleGroupSelected}
-          onUngroupSelected={handleUngroupSelected}
-          selectedEffectPreset={selectedEffectPreset}
-          onChangeVideoEffect={handleChangeVideoEffect}
-          onExportMp4={handleExportMp4}
-          onDownloadExport={triggerBrowserDownload}
-        />
+        {rightPanelOpen && (
+          <>
+            <div
+              onClick={() => setRightPanelOpen(false)}
+              className="lg:hidden absolute inset-0 z-30 bg-black/45"
+            />
+            <RightInspector
+              project={project}
+              currentTime={currentTime}
+              activeTab={rightTab}
+              selectedItem={selectedItem}
+              selectedCount={selectedItems.length}
+              selectedCutIndex={selectedCutIndex}
+              availableFonts={capabilities?.bengali_fonts ?? []}
+              backendOnline={backendOnline}
+              capabilities={capabilities}
+              isBusy={isBusy}
+              exportProgress={exportProgress}
+              lastExport={lastExport}
+              onSelectTab={(t) => {
+                if (t !== "transition") setSelectedCutIndex(null);
+                setRightTab(t);
+              }}
+              onClosePanel={() => setRightPanelOpen(false)}
+              onClearSelection={() => {
+                handleSelectItem(null, false);
+                setSelectedCutIndex(null);
+              }}
+              onSeek={handleSeek}
+              onChangeClips={handleChangeClips}
+              onResizeClip={handleResizeClip}
+              onChangeCaptions={handleChangeCaptions}
+              onChangeVoiceovers={handleChangeVoiceovers}
+              onChangeMusicTracks={handleChangeMusicTracks}
+              onChangeElements={handleChangeElements}
+              onChangeOverlays={handleChangeOverlays}
+              onAddOverlayAsNextSlide={handleAddOverlayAsNextSlide}
+              onChangeCanvasTransform={handleChangeCanvasTransform}
+              onChangeCanvasSize={handleChangeCanvasSize}
+              onChangeStyle={handleChangeStyle}
+              onChangeTransition={handleChangeTransition}
+              onTrimChange={handleTrimChange}
+              onToggleNormalizeAudio={handleToggleNormalizeAudio}
+              onChangeAudioDenoise={handleChangeAudioDenoise}
+              onReplayAnimation={() => setAnimReplayKey((k) => k + 1)}
+              onPreviewTransition={(xfade) =>
+                setPreviewTx(!xfade || xfade === "none" ? null : { xfade, key: Date.now() })
+              }
+              onOpenLeftTransitions={() => {
+                setActiveTab("transitions");
+                setInspectorOpen(true);
+              }}
+              onRemoveSilence={handleRemoveSilence}
+              onRevertSource={handleRevertSource}
+              onSplitCaptionAtPlayhead={handleSplitCaptionAtPlayhead}
+              onDuplicateSelected={handleDuplicateSelected}
+              onDeleteSelected={handleDeleteSelected}
+              onGroupSelected={handleGroupSelected}
+              onUngroupSelected={handleUngroupSelected}
+              selectedEffectPreset={selectedEffectPreset}
+              onChangeVideoEffect={handleChangeVideoEffect}
+              localVideoUrl={localVideoUrl}
+              onExportMp4={handleExportMp4}
+              onDownloadExport={triggerBrowserDownload}
+            />
+          </>
+        )}
       </div>
 
       <BottomTimeline
@@ -3266,12 +3539,15 @@ export function App() {
         selectedItems={selectedItems}
         silenceRemoved={project.silence_removed}
         hasClipboard={Boolean(clipboard)}
+        timelineSize={layoutPrefs.timelineSize}
+        onOpenStories={() => setShowStoriesModal(true)}
         onSeek={handleSeek}
         onOpenEffectSettings={() => {
           handleSelectItem(null, false);
           setActiveTab("effects");
           setInspectorOpen(true);
           setRightTab("effect");
+          setRightPanelOpen(true);
         }}
         onTimelineZoomChange={setTimelineZoom}
         onTrimChange={handleTrimChange}
@@ -3289,6 +3565,7 @@ export function App() {
         onSelectManyItems={(items) => {
           setSelectedItems(items);
           setSelectedItem(items.length > 0 ? items[items.length - 1] : null);
+          setRightPanelOpen(items.length > 0);
         }}
         onSelectAudioTrack={() => {
           handleSelectItem(null, false);
@@ -3296,6 +3573,7 @@ export function App() {
           setActiveTab("music");
           setInspectorOpen(true);
           setRightTab("audio");
+          setRightPanelOpen(true);
         }}
         onOpenClipTransition={(clipIndex) => {
           handleSelectItem(null, false);
@@ -3303,6 +3581,7 @@ export function App() {
           setActiveTab("transitions");
           setInspectorOpen(true);
           setRightTab("transition");
+          setRightPanelOpen(true);
         }}
         onCopySelected={handleCopySelected}
         onPasteAtTime={(t) => {
@@ -3323,6 +3602,42 @@ export function App() {
         onDuplicateSelected={handleDuplicateSelected}
         onSplitCaptionAtPlayhead={handleSplitCaptionAtPlayhead}
         onDeleteSelected={handleDeleteSelected}
+      />
+
+      {/* Stories Organizer Modal */}
+      <StoriesModal
+        isOpen={showStoriesModal}
+        clips={project.clips}
+        onClose={() => setShowStoriesModal(false)}
+        onChangeClips={handleChangeClips}
+        onSeekToClip={(t, idx) => {
+          handleSeek(t);
+          if (project.clips[idx]) {
+            handleSelectItem({ kind: "video", id: project.clips[idx].id }, false);
+          }
+        }}
+      />
+
+      {/* Interactive Complete User Guide Modal */}
+      <UserGuideModal
+        isOpen={showGuideModal}
+        onClose={() => setShowGuideModal(false)}
+        onTriggerAction={(act) => {
+          if (act.kind === "tab") {
+            setActiveTab(act.tab);
+            setInspectorOpen(true);
+          } else if (act.kind === "rightTab") {
+            setRightTab(act.tab);
+            setRightPanelOpen(true);
+          } else if (act.kind === "stories") {
+            setShowStoriesModal(true);
+          } else if (act.kind === "dashboard") {
+            navigateTo("/dashboard");
+          } else if (act.kind === "export") {
+            setRightTab("export");
+            setRightPanelOpen(true);
+          }
+        }}
       />
 
       {/* New Project Canvas Size Setup Modal */}

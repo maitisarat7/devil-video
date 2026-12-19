@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { AlertCircle, Cloud, Eye, EyeOff, Loader2, Lock, Mail, X } from "lucide-react";
+import { AlertCircle, Eye, EyeOff, Loader2, Lock, Mail, X } from "lucide-react";
 import { loginWithPassword, registerWithPassword, startGoogleLogin } from "../api/client";
 
 interface AuthModalProps {
@@ -61,16 +61,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     >
       <div
         onClick={(event) => event.stopPropagation()}
-        className="w-full max-w-md rounded-2xl border border-[#2d2d4a] bg-[#141422] shadow-2xl overflow-hidden"
+        className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-2xl border border-[#2d2d4a] bg-[#141422] shadow-2xl"
       >
         <div className="px-5 py-4 border-b border-[#25253d] flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <div className="w-7 h-7 rounded-lg bg-[#6c5ce7] flex items-center justify-center">
-              <Cloud className="w-4 h-4 text-white" />
+            <div className="w-8 h-8 rounded-lg bg-white/95 p-0.5 flex items-center justify-center overflow-hidden">
+              <img src="/white-devil-logo.png" alt="White Devil" className="w-full h-full object-contain" />
             </div>
             <div>
               <h2 className="text-sm font-semibold text-white">
-                {mode === "signin" ? "Sign In to Video Studio" : "Create Studio Account"}
+                {mode === "signin" ? "Sign In to White Devil" : "Create White Devil Account"}
               </h2>
               <p className="text-[11px] text-zinc-400">Persistent account • 500 MB storage quota</p>
             </div>

@@ -16,7 +16,6 @@ import {
   EyeOff,
   FileUp,
   Film,
-  Image as ImageIcon,
   Italic,
   Languages,
   Layers,
@@ -83,6 +82,7 @@ import type {
   SubtitleStyle,
   TransitionConfig,
   VideoClipItem,
+  VideoColorFilter,
   WatermarkRemovalRegion,
   WhisperModelSize,
 } from "../types/studio";
@@ -195,6 +195,7 @@ interface InspectorPanelProps {
   onSelectElementItem?: (target: { kind: "element" | "overlay"; id: string }) => void;
   selectedEffectId?: string | null;
   onSelectEffectPreset?: (preset: VideoEffectPreset) => void;
+  onChangeVideoFilter?: (filter: VideoColorFilter) => void;
 }
 
 const STYLE_PRESETS: Array<{ label: string; patch: Partial<SubtitleStyle> }> = [
@@ -297,6 +298,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onSelectElementItem,
   selectedEffectId = null,
   onSelectEffectPreset,
+  onChangeVideoFilter,
 }) => {
   const [mediaSearch, setMediaSearch] = useState("");
   const [language, setLanguage] = useState<CaptionLanguage>(
@@ -895,7 +897,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   };
 
   return (
-    <aside className="w-[292px] lg:w-[308px] shrink-0 border-r border-[#25253d] bg-[#141422] flex flex-col min-h-0 select-none">
+    <aside
+      data-testid="left-inspector-panel"
+      className="absolute md:static top-0 bottom-0 left-[56px] sm:left-[68px] z-40 w-[min(292px,calc(100vw-60px))] md:w-[292px] lg:w-[308px] shrink-0 border-r border-[#25253d] bg-[#141422] flex flex-col min-h-0 select-none shadow-2xl md:shadow-none"
+    >
       {/* Header matching Screenshot 1 & Mockups */}
       {isEffectsFamily ? (
         <div
@@ -1149,6 +1154,68 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 );
               })}
             </div>
+
+            {/* Live Color Filters Fine-Tune */}
+            <div className="pt-2.5 border-t border-[#25253d] space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                  Color Filters
+                </span>
+                <button
+                  type="button"
+                  data-testid="video-filter-reset-btn"
+                  onClick={() =>
+                    onChangeVideoFilter?.({
+                      brightness: 100,
+                      contrast: 100,
+                      saturation: 100,
+                      hue: 0,
+                      sepia: 0,
+                      blur: 0,
+                    })
+                  }
+                  className="text-[10px] text-[#a29bfe] hover:text-white"
+                >
+                  Reset
+                </button>
+              </div>
+              {(
+                [
+                  { key: "brightness", label: "Brightness", min: 40, max: 180, unit: "%", def: 100 },
+                  { key: "contrast", label: "Contrast", min: 40, max: 180, unit: "%", def: 100 },
+                  { key: "saturation", label: "Saturation", min: 0, max: 200, unit: "%", def: 100 },
+                  { key: "hue", label: "Hue Shift", min: -180, max: 180, unit: "deg", def: 0 },
+                ] as const
+              ).map((ctrl) => {
+                const vf = project.video_filter || {};
+                const val = Number(vf[ctrl.key] ?? ctrl.def);
+                return (
+                  <label key={ctrl.key} className="block space-y-0.5">
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span className="text-zinc-400">{ctrl.label}</span>
+                      <span className="font-mono text-zinc-200">
+                        {val}
+                        {ctrl.unit}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      data-testid={`video-filter-${ctrl.key}`}
+                      min={ctrl.min}
+                      max={ctrl.max}
+                      value={val}
+                      onChange={(e) =>
+                        onChangeVideoFilter?.({
+                          ...(project.video_filter || {}),
+                          [ctrl.key]: Number(e.target.value),
+                        })
+                      }
+                      className="w-full accent-[#6c5ce7] h-1 cursor-pointer"
+                    />
+                  </label>
+                );
+              })}
+            </div>
           </div>
         )}
 
@@ -1192,7 +1259,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   })}
                 </div>
 
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-4 gap-1.5">
                   {filteredElementPresets.map((preset) => {
                     const isUsed = project.overlays.some(
                       (o) => o.preset_id === preset.id
@@ -1203,23 +1270,25 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         type="button"
                         data-testid={`element-preset-${preset.id}`}
                         onClick={() => handleAddElementPreset(preset)}
-                        className="group flex flex-col items-center text-center gap-1"
+                        className="group flex flex-col items-center text-center gap-0.5"
                       >
                         <div
-                          className={`relative w-full aspect-square rounded-xl flex items-center justify-center overflow-hidden bg-[#1a1a2e] border transition ${
+                          className={`relative w-full h-12 rounded-lg flex items-center justify-center overflow-hidden bg-[#1a1a2e] border transition p-1 ${
                             isUsed
-                              ? "border-[#6c5ce7] ring-1 ring-[#6c5ce7]/50 shadow-[0_0_12px_rgba(108,92,231,0.22)]"
+                              ? "border-[#6c5ce7] ring-1 ring-[#6c5ce7]/50 shadow-[0_0_10px_rgba(108,92,231,0.22)]"
                               : "border-[#2a2a44] group-hover:border-[#6c5ce7]/70 group-hover:bg-[#20203a]"
                           }`}
                         >
                           {isUsed && (
-                            <span className="absolute top-1 right-1 w-4 h-4 rounded-full bg-[#6c5ce7] text-white flex items-center justify-center shadow z-10">
-                              <Check className="w-2.5 h-2.5" />
+                            <span className="absolute top-0.5 right-0.5 w-3.5 h-3.5 rounded-full bg-[#6c5ce7] text-white flex items-center justify-center shadow z-10">
+                              <Check className="w-2 h-2" />
                             </span>
                           )}
-                          {renderElementPresetThumb(preset.id)}
+                          <div className="scale-[0.82] origin-center flex items-center justify-center">
+                            {renderElementPresetThumb(preset.id)}
+                          </div>
                         </div>
-                        <span className="text-[10px] text-zinc-300 group-hover:text-white leading-tight line-clamp-1">
+                        <span className="text-[9px] text-zinc-300 group-hover:text-white leading-tight line-clamp-1">
                           {preset.name}
                         </span>
                       </button>
@@ -1891,6 +1960,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         #{idx + 1}
                       </span>
                       <select
+                        data-testid={`wm-mode-${idx}`}
                         value={wm.mode}
                         onChange={(e) =>
                           onChangeWatermarkRemovals(
@@ -1908,6 +1978,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       >
                         <option value="delogo">Delogo</option>
                         <option value="blur">Blur</option>
+                        <option value="mosaic">Mosaic</option>
                         <option value="fill">Mask</option>
                       </select>
 
@@ -1928,7 +1999,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                               )
                             }
                             className="w-full accent-emerald-400 h-1 cursor-pointer"
-                            title="Blur / Delogo Strength"
+                            title={wm.mode === "mosaic" ? "Mosaic Block Strength" : "Blur / Delogo Strength"}
                           />
                           <span className="font-mono text-[9px] text-zinc-400 w-6 text-right shrink-0">
                             {wm.blur_strength}
@@ -3022,17 +3093,17 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </div>
         )}
 
-        {/* ==================== MUSIC + PIXABAY FINDER (#8) ==================== */}
+        {/* ==================== MUSIC + FREE STOCK AUDIO FINDER (#8) ==================== */}
         {activeTab === "music" && (
           <div className="p-4 space-y-4">
-            {/* Pixabay Royalty-Free Search */}
+            {/* Free Stock Audio Search */}
             <div className="rounded-xl bg-[#1c1f26] border border-white/[0.07] p-3 space-y-2.5">
               <div className="text-xs font-semibold text-white flex items-center justify-between">
                 <span className="flex items-center gap-1.5">
                   <Music className="w-3.5 h-3.5 text-emerald-400" />
-                  Pixabay Royalty-Free Music
+                  Free Royalty-Free Music &amp; Archive
                 </span>
-                <span className="text-[10px] text-emerald-400">Free MP3</span>
+                <span className="text-[10px] text-[#06B6D4]">Free CC0</span>
               </div>
               <div className="flex gap-1.5">
                 <div className="flex-1 bg-[#111317] border border-white/[0.07] rounded-lg px-2 py-1.5 flex items-center gap-1.5">
@@ -3040,19 +3111,19 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   <input
                     value={pixabayQuery}
                     onChange={(e) => setPixabayQuery(e.target.value)}
-                    placeholder="Search Pixabay music..."
+                    placeholder="Search Free Audio Archive..."
                     className="w-full bg-transparent text-xs text-white outline-none"
                   />
                 </div>
                 <a
-                  href={`https://pixabay.com/music/search/${encodeURIComponent(
-                    pixabayQuery.trim() || "background"
-                  )}/`}
+                  href={`https://archive.org/details/audio?query=${encodeURIComponent(
+                    pixabayQuery.trim() || "background music"
+                  )}`}
                   target="_blank"
                   rel="noreferrer"
-                  className="px-2.5 py-1.5 rounded-lg bg-[#0075ff] hover:bg-[#1a84ff] text-xs font-semibold text-white flex items-center gap-1 shrink-0"
+                  className="px-2.5 py-1.5 rounded-lg bg-[#8B5CF6] hover:bg-[#7c4dff] text-xs font-semibold text-white flex items-center gap-1 shrink-0"
                 >
-                  <span>Pixabay</span>
+                  <span>Archive</span>
                   <ExternalLink className="w-3 h-3" />
                 </a>
               </div>
@@ -3073,7 +3144,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     {
                       id: `mus-${Date.now()}`,
                       title: file.name.replace(/\.[^.]+$/, ""),
-                      source: "pixabay-import",
+                      source: "stock-audio-import",
                       filename: uploaded?.filename ?? "",
                       audioUrl,
                       start: Number(currentTime.toFixed(2)),
@@ -3090,7 +3161,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 className="w-full py-2 rounded-lg bg-[#232732] hover:bg-[#2b303e] border border-white/10 text-xs font-medium text-zinc-100 flex items-center justify-center gap-1.5"
               >
                 <Upload className="w-3.5 h-3.5 text-emerald-400" />
-                Import Downloaded Pixabay MP3 / WAV
+                Import Audio / MP3 / WAV
               </button>
             </div>
 
@@ -3152,6 +3223,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                             start: 0,
                             duration: maxDur,
                             volume: 0.4,
+                            bpm: preset.bpm,
                           },
                         ]);
                       }}
@@ -3670,7 +3742,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               }}
             />
 
-            {/* Upload Your Media Dropzone matching Image */}
+            {/* Compact Upload Bar */}
             <div
               data-testid="media-upload-dropzone"
               onDragOver={(e) => {
@@ -3688,43 +3760,37 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   }
                 );
               }}
-              className="rounded-xl border border-dashed border-[#43406e] hover:border-[#6c5ce7] bg-[#19192b] p-3.5 text-center space-y-2 transition"
+              className="rounded-lg border border-dashed border-[#43406e] hover:border-[#6c5ce7] bg-[#19192b] px-2.5 py-2 flex items-center justify-between gap-2 transition"
             >
-              <div className="w-8 h-8 rounded-full bg-[#24243e] text-[#a29bfe] flex items-center justify-center mx-auto">
-                <Upload className="w-4 h-4" />
-              </div>
-              <div>
-                <div className="text-xs font-semibold text-white">
-                  Upload Your Media
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="w-6 h-6 rounded-md bg-[#24243e] text-[#a29bfe] flex items-center justify-center shrink-0">
+                  <Upload className="w-3.5 h-3.5" />
                 </div>
-                <div className="text-[10px] text-zinc-400">
-                  Drag and drop files here, or browse for files or folders
+                <div className="min-w-0">
+                  <div className="text-[11px] font-semibold text-white truncate">
+                    Import Media
+                  </div>
+                  <div className="text-[9px] text-zinc-400 truncate">
+                    Drop files or browse
+                  </div>
                 </div>
               </div>
-              <div className="flex items-center justify-center gap-1 flex-wrap text-[9px] font-mono text-zinc-300">
-                {["MP4", "MOV", "JPG", "PNG", "MP3"].map((fmt) => (
-                  <span
-                    key={fmt}
-                    className="px-1.5 py-0.5 rounded bg-[#23233a] border border-[#343456]"
-                  >
-                    {fmt}
-                  </span>
-                ))}
+              <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
                   data-testid="media-browse-btn"
                   onClick={() => uploadInputRef.current?.click()}
-                  className="px-2.5 py-0.5 rounded bg-[#6c5ce7] hover:bg-[#5f4de0] text-white font-sans text-[10px] font-semibold transition"
+                  className="px-2 py-1 rounded bg-[#6c5ce7] hover:bg-[#5f4de0] text-white text-[10px] font-semibold transition"
                 >
-                  Browse Files
+                  Files
                 </button>
                 <button
                   type="button"
                   data-testid="media-browse-folder-btn"
                   onClick={() => uploadFolderInputRef.current?.click()}
-                  className="px-2.5 py-0.5 rounded bg-[#24243e] hover:bg-[#303050] border border-[#343456] text-zinc-200 font-sans text-[10px] font-semibold transition"
+                  className="px-2 py-1 rounded bg-[#24243e] hover:bg-[#303050] border border-[#343456] text-zinc-200 text-[10px] font-semibold transition"
                 >
-                  Browse Folder
+                  Folder
                 </button>
               </div>
             </div>
@@ -3767,8 +3833,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               ))}
             </div>
 
-            {/* 2-Column Real Media Asset Grid (Videos, Photos, 2-min Audio & Popular SFX) */}
-            <div data-testid="media-library-grid" className="grid grid-cols-2 gap-2">
+            {/* Compact 3-Column Small Media Asset Grid */}
+            <div data-testid="media-library-grid" className="grid grid-cols-3 gap-1.5">
               {mediaLibrary
                 .filter((m) => {
                   if (mediaCategory !== "all") {
@@ -3814,7 +3880,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     return (
                       <div
                         key={item.id}
-                        className={`col-span-2 group flex items-center gap-2 px-2 py-1.5 rounded-lg border bg-[#19192b] transition ${
+                        className={`col-span-3 group flex items-center gap-1.5 px-2 py-1 rounded-md border bg-[#19192b] transition ${
                           isUsedOnTimeline
                             ? "border-[#6c5ce7] ring-1 ring-[#6c5ce7]/40"
                             : "border-[#2c2c48] hover:border-[#6c5ce7]"
@@ -3829,21 +3895,21 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                               handlePlayAudioUrl(`lib_aud_${item.id}`, item.url!);
                             }}
                             title="Preview Audio / SFX"
-                            className={`w-6 h-6 shrink-0 rounded-full flex items-center justify-center transition ${
+                            className={`w-5 h-5 shrink-0 rounded-full flex items-center justify-center transition ${
                               playingAudioId === `lib_aud_${item.id}`
                                 ? "bg-emerald-500 text-white"
                                 : "bg-[#252540] hover:bg-[#6c5ce7] text-zinc-200"
                             }`}
                           >
                             {playingAudioId === `lib_aud_${item.id}` ? (
-                              <Volume2 className="w-3 h-3" />
+                              <Volume2 className="w-2.5 h-2.5" />
                             ) : (
-                              <Play className="w-3 h-3 ml-0.5" />
+                              <Play className="w-2.5 h-2.5 ml-0.5" />
                             )}
                           </button>
                         ) : (
-                          <span className="w-6 h-6 shrink-0 rounded-full bg-[#252540] text-[#a29bfe] flex items-center justify-center">
-                            <Music className="w-3 h-3" />
+                          <span className="w-5 h-5 shrink-0 rounded-full bg-[#252540] text-[#a29bfe] flex items-center justify-center">
+                            <Music className="w-2.5 h-2.5" />
                           </span>
                         )}
                         <button
@@ -3858,13 +3924,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                             e.dataTransfer.effectAllowed = "copy";
                           }}
                           onClick={() => onAddLibraryMediaToTimeline?.(item)}
-                          className="flex-1 min-w-0 flex items-center justify-between gap-2 text-left"
+                          className="flex-1 min-w-0 flex items-center justify-between gap-1.5 text-left"
                         >
-                          <div className="min-w-0 flex items-center gap-1.5">
-                            <span className="text-[11px] font-medium text-zinc-200 group-hover:text-white truncate">
+                          <div className="min-w-0 flex items-center gap-1">
+                            <span className="text-[10px] font-medium text-zinc-200 group-hover:text-white truncate">
                               {item.name}
                             </span>
-                            <span className="px-1 py-0.2 rounded bg-white/[0.06] text-[8px] font-mono text-zinc-400 shrink-0">
+                            <span className="px-1 rounded bg-white/[0.06] text-[8px] font-mono text-zinc-400 shrink-0">
                               {item.category === "sfx" ? "SFX" : "MP3"}
                             </span>
                           </div>
@@ -3873,7 +3939,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                               {formatTimecode(item.duration, false)}
                             </span>
                             {isUsedOnTimeline && (
-                              <span className="w-4 h-4 rounded bg-[#6c5ce7] text-white text-[9px] flex items-center justify-center font-bold">
+                              <span className="w-3.5 h-3.5 rounded bg-[#6c5ce7] text-white text-[8px] flex items-center justify-center font-bold">
                                 ✓
                               </span>
                             )}
@@ -3892,7 +3958,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       onMouseLeave={() => {
                         if (hoveredMediaId === item.id) setHoveredMediaId(null);
                       }}
-                      className="group text-left space-y-1"
+                      className="group text-left space-y-0.5"
                     >
                       <div className="relative">
                         <button
@@ -3911,12 +3977,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         >
                           <div
                             style={{ backgroundColor: item.bg_color || "#1c1f35" }}
-                            className={`relative w-full rounded-lg overflow-hidden border bg-gradient-to-br ${
+                            className={`relative w-full h-11 rounded-md overflow-hidden border bg-gradient-to-br ${
                               item.gradient || "from-[#2a2750] via-[#1c233a] to-[#111322]"
-                            } ${
-                              previewThumb && item.kind === "image"
-                                ? "min-h-16"
-                                : "aspect-video"
                             } flex items-center justify-center transition ${
                               isUsedOnTimeline
                                 ? "border-[#6c5ce7] ring-1 ring-[#6c5ce7]/50"
@@ -3945,34 +4007,24 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                               <img
                                 src={previewThumb}
                                 alt={item.name}
-                                className="block w-full h-auto max-h-36 object-contain"
+                                className="w-full h-full object-cover"
                               />
                             ) : (
-                              <Film className="w-5 h-5 text-white/80" />
+                              <Film className="w-3.5 h-3.5 text-white/80" />
                             )}
 
                             {isHoveredVideo && (
-                              <span className="absolute top-1 left-1 px-1 py-0.5 rounded bg-emerald-500/90 text-[8px] font-bold text-slate-950">
-                                3.5× FAST
+                              <span className="absolute top-0.5 left-0.5 px-1 rounded bg-emerald-500/90 text-[7px] font-bold text-slate-950">
+                                3.5×
                               </span>
                             )}
 
-                            <span className="absolute top-1 left-1 px-1 py-0.5 rounded bg-black/75 text-white flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition">
-                              {item.kind === "image" ? (
-                                <ImageIcon className="w-3 h-3" />
-                              ) : (
-                                <Film className="w-3 h-3" />
-                              )}
-                              <span className="text-[8px] uppercase">
-                                {item.kind}
-                              </span>
-                            </span>
                             {isUsedOnTimeline && (
-                              <span className="absolute top-1 right-1 w-4 h-4 rounded bg-[#6c5ce7] text-white text-[9px] flex items-center justify-center font-bold shadow">
+                              <span className="absolute top-0.5 right-0.5 w-3.5 h-3.5 rounded bg-[#6c5ce7] text-white text-[8px] flex items-center justify-center font-bold shadow">
                                 ✓
                               </span>
                             )}
-                            <span className="absolute bottom-1 right-1 px-1 rounded bg-black/75 text-[9px] font-mono text-zinc-200">
+                            <span className="absolute bottom-0.5 right-0.5 px-1 rounded bg-black/75 text-[8px] font-mono text-zinc-200">
                               {formatTimecode(item.duration, false)}
                             </span>
                           </div>
@@ -3984,12 +4036,12 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                             onSetMediaAsBackground?.(item);
                           }}
                           title="Set as canvas background"
-                          className="absolute bottom-1 left-1 rounded bg-black/75 px-1.5 py-1 text-[9px] text-white opacity-0 group-hover:opacity-100 hover:bg-[#6c5ce7] transition"
+                          className="absolute bottom-0.5 left-0.5 rounded bg-black/75 px-1 py-0.2 text-[8px] text-white opacity-0 group-hover:opacity-100 hover:bg-[#6c5ce7] transition"
                         >
-                          Set background
+                          BG
                         </button>
                       </div>
-                      <div className="text-[10px] text-zinc-300 group-hover:text-white truncate">
+                      <div className="text-[9px] text-zinc-300 group-hover:text-white truncate">
                         {item.name}
                       </div>
                     </div>
@@ -4000,13 +4052,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 type="button"
                 data-testid="media-add-more-card"
                 onClick={() => uploadInputRef.current?.click()}
-                className="group text-left space-y-1"
+                className="group text-left space-y-0.5"
               >
-                <div className="relative h-16 rounded-lg overflow-hidden border border-dashed border-[#343456] hover:border-[#6c5ce7] bg-[#19192b] flex flex-col items-center justify-center gap-0.5 transition">
-                  <Plus className="w-4 h-4 text-[#a29bfe]" />
-                  <span className="text-[9px] text-zinc-400">Add More</span>
+                <div className="relative h-11 rounded-md overflow-hidden border border-dashed border-[#343456] hover:border-[#6c5ce7] bg-[#19192b] flex items-center justify-center gap-1 transition">
+                  <Plus className="w-3.5 h-3.5 text-[#a29bfe]" />
+                  <span className="text-[9px] text-zinc-400">Import</span>
                 </div>
-                <div className="text-[10px] text-zinc-400 truncate">Import File</div>
+                <div className="text-[9px] text-zinc-400 truncate">Add File</div>
               </button>
             </div>
 

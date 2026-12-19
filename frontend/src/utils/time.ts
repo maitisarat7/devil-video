@@ -79,7 +79,7 @@ export function createOfflineDemoProject(): Project {
   const now = new Date().toISOString();
   return {
     id: "local_demo",
-    name: "Devil Video Studio Demo (BN + EN)",
+    name: "White Devil Demo (BN + EN)",
     created_at: now,
     updated_at: now,
     source_filename: "",

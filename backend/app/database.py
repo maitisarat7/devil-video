@@ -21,8 +21,9 @@ def _database_url() -> str:
         if configured.startswith("postgresql://"):
             return "postgresql+psycopg://" + configured[len("postgresql://") :]
         return configured
-    path = (BACKEND_DIR / "data" / "devil-video.sqlite3").resolve().as_posix()
-    return f"sqlite:///{path}"
+    db_path = (BACKEND_DIR / "data" / "devil-video.sqlite3").resolve()
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    return f"sqlite:///{db_path.as_posix()}"
 
 
 def _create_engine(database_url: str) -> Engine:

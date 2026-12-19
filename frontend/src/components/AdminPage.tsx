@@ -12,7 +12,6 @@ import {
   Film,
   FolderKanban,
   HardDrive,
-  LayoutDashboard,
   Loader2,
   Lock,
   LogIn,
@@ -84,8 +83,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   const [loading, setLoading] = useState(false);
   const [claiming, setClaiming] = useState(false);
   const [activeSection, setActiveSection] = useState<
-    "dashboard" | "users" | "media" | "flags"
-  >("dashboard");
+    "analytics" | "users" | "media" | "storage" | "flags"
+  >("analytics");
   const [overview, setOverview] = useState<AdminOverviewResponse | null>(null);
   const [assets, setAssets] = useState<MediaAssetRecord[]>([]);
   const [userSearch, setUserSearch] = useState("");
@@ -508,15 +507,16 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   }, [assets, totalUsedBytes]);
 
   const navItems = [
-    { id: "dashboard", label: "Dashboard & Charts", icon: LayoutDashboard, badge: null },
     { id: "users", label: "User Management", icon: Users, badge: usersList.length },
-    { id: "media", label: "Media & R2 Cleanup", icon: HardDrive, badge: assets.length },
+    { id: "media", label: "Media Management", icon: HardDrive, badge: assets.length },
+    { id: "storage", label: "Storage Management", icon: Database, badge: `${globalPct}%` },
     { id: "flags", label: "Feature Flags", icon: Sliders, badge: `${enabledFlagsCount}/3` },
+    { id: "analytics", label: "Analytics", icon: BarChart3, badge: null },
   ] as const;
 
   const resourceLinks = [
     {
-      label: "Video Studio Editor",
+      label: "White Devil Editor",
       desc: "Return to timeline workspace",
       icon: Film,
       onClick: onNavigateStudio,
@@ -552,27 +552,27 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     },
   ];
 
-  const showAll = activeSection === "dashboard";
+  const showAll = activeSection === "analytics";
 
   return (
     <div
       data-testid="admin-page-dashboard"
-      className="h-screen w-screen bg-[#0b0b14] text-zinc-100 flex overflow-hidden"
+      className="min-h-dvh md:h-dvh w-full bg-[#0b0b14] text-zinc-100 flex flex-col md:flex-row md:overflow-hidden"
     >
-      {/* Left Admin Sidebar */}
+      {/* Left Admin Sidebar (responsive stacked drawer/bar on mobile, 256px sidebar on md+) */}
       <aside
         data-testid="admin-sidebar"
-        className="w-64 shrink-0 border-r border-[#23233a] bg-[#11111d] flex flex-col justify-between min-h-0"
+        className="w-full md:w-64 shrink-0 border-b md:border-b-0 md:border-r border-[#23233a] bg-[#11111d] flex flex-col justify-between md:min-h-0"
       >
-        <div className="flex flex-col min-h-0 overflow-y-auto p-3.5 space-y-5">
+        <div className="flex flex-col md:min-h-0 md:overflow-y-auto p-3 sm:p-3.5 space-y-3 sm:space-y-5">
           {/* Brand Header */}
           <div className="flex items-center gap-2.5 px-1.5 pt-0.5">
-            <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-[#6c5ce7] to-[#4f46e5] flex items-center justify-center text-white shadow-lg shadow-[#6c5ce7]/20">
-              <Shield className="w-4 h-4" />
+            <div className="w-8 h-8 rounded-xl bg-white/95 p-0.5 flex items-center justify-center shadow-lg shadow-[#8B5CF6]/20 overflow-hidden">
+              <img src="/white-devil-logo.png" alt="White Devil" className="w-full h-full object-contain" />
             </div>
             <div className="min-w-0">
               <div className="text-xs font-bold text-white truncate">
-                Video Studio Admin
+                White Devil Admin
               </div>
               <div className="text-[10px] text-zinc-400 flex items-center gap-1">
                 <span
@@ -586,8 +586,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
           </div>
 
           {/* Primary Navigation */}
-          <div className="space-y-1">
-            <div className="px-2 text-[10px] font-semibold uppercase tracking-wider text-zinc-500 mb-1.5">
+          <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-1 gap-1">
+            <div className="hidden md:block px-2 text-[10px] font-semibold uppercase tracking-wider text-zinc-500 mb-1.5">
               Workspace
             </div>
             {navItems.map(({ id, label, icon: Icon, badge }) => {
@@ -623,7 +623,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
           </div>
 
           {/* Relevant Quick Links & External Tools with Icons */}
-          <div data-testid="admin-sidebar-links" className="space-y-1 pt-2 border-t border-[#202035]">
+          <div data-testid="admin-sidebar-links" className="hidden md:block space-y-1 pt-2 border-t border-[#202035]">
             <div className="px-2 text-[10px] font-semibold uppercase tracking-wider text-zinc-500 mb-1.5">
               Quick Links &amp; Tools
             </div>
@@ -691,18 +691,20 @@ export const AdminPage: React.FC<AdminPageProps> = ({
       </aside>
 
       {/* Main Content Area */}
-      <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+      <div className="flex-1 min-w-0 flex flex-col md:overflow-hidden">
         {/* Top Header */}
-        <header className="h-14 shrink-0 px-5 border-b border-[#23233a] bg-[#12121e] flex items-center justify-between gap-3">
+        <header className="min-h-14 shrink-0 px-3 sm:px-5 py-2 border-b border-[#23233a] bg-[#12121e] flex flex-wrap items-center justify-between gap-2 sm:gap-3">
           <div>
             <h1 className="text-sm font-bold text-white leading-tight flex items-center gap-2">
               <span>
-                {activeSection === "dashboard"
-                  ? "Executive Dashboard & Platform Comparison"
+                {activeSection === "analytics"
+                  ? "Executive Analytics & Platform Comparison"
                   : activeSection === "users"
-                  ? "User Accounts & Storage Quotas"
+                  ? "User Management & Storage Quotas"
                   : activeSection === "media"
-                  ? "Media Assets & R2 Cleanup"
+                  ? "Media Management & R2 Cleanup"
+                  : activeSection === "storage"
+                  ? "Storage Management (10 GB Quota)"
                   : "Feature Flags & Server Capabilities"}
               </span>
             </h1>
@@ -729,7 +731,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
         </header>
 
         {/* Scrollable Content */}
-        <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-5">
+        <div className="flex-1 min-h-0 overflow-y-auto p-3 sm:p-5 space-y-4 sm:space-y-5">
           {/* 1. Overview KPI Cards */}
           {showAll && (
             <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
@@ -933,6 +935,66 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                     );
                   })}
                 </div>
+              </div>
+            </section>
+          )}
+
+          {/* Storage Management View */}
+          {activeSection === "storage" && (
+            <section
+              data-testid="admin-storage-management"
+              className="rounded-2xl bg-[#141422] border border-[#25253d] p-4 space-y-4"
+            >
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-white">
+                    Storage Management (R2 Bucket &amp; User Quotas)
+                  </h2>
+                  <p className="text-[11px] text-zinc-400">
+                    Global R2 usage: {formatBytes(totalUsedBytes)} / 10.00 GB ({globalPct}%) across {usersList.length} accounts
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleCleanupOrphans()}
+                  className="px-3 py-1.5 rounded-lg bg-rose-600/80 hover:bg-rose-500 text-xs font-semibold text-white flex items-center gap-1.5"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Purge Orphan &amp; Banned Files</span>
+                </button>
+              </div>
+              <div className="h-3 rounded-full bg-[#212138] overflow-hidden">
+                <div
+                  style={{ width: `${Math.max(2, globalPct)}%` }}
+                  className="h-full rounded-full bg-gradient-to-r from-[#6c5ce7] to-emerald-400"
+                />
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {usersList.map((u) => {
+                  const pct =
+                    u.storage_limit_bytes > 0
+                      ? Math.min(100, Math.round((u.storage_used_bytes / u.storage_limit_bytes) * 100))
+                      : 0;
+                  return (
+                    <div
+                      key={u.id}
+                      className="rounded-xl bg-[#19192b] border border-[#2a2a44] p-3 space-y-1.5 text-xs"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="font-medium text-white truncate">{u.email}</span>
+                        <span className="font-mono text-[10px] text-zinc-400">
+                          {formatBytes(u.storage_used_bytes)} / {Math.round(u.storage_limit_bytes / (1024 * 1024))} MB
+                        </span>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-[#11111d] overflow-hidden">
+                        <div
+                          style={{ width: `${Math.max(2, pct)}%` }}
+                          className="h-full rounded-full bg-[#6c5ce7]"
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </section>
           )}

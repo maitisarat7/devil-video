@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowLeftRight,
   ArrowRight,
+  BookOpen,
   CheckSquare,
   ClipboardPaste,
   Copy,
@@ -36,6 +37,7 @@ import type {
   VoiceoverTrackItem,
 } from "../types/studio";
 import { formatTimecode } from "../utils/time";
+import { SlideFilmstrip } from "./SlideFilmstrip";
 
 export type TimelineItemKind =
   | "video"
@@ -69,6 +71,8 @@ interface BottomTimelineProps {
   selectedItems?: SelectedTimelineItem[];
   silenceRemoved: boolean;
   hasClipboard?: boolean;
+  timelineSize?: "compact" | "standard" | "expanded";
+  onOpenStories?: () => void;
   onSeek: (time: number) => void;
   onOpenEffectSettings?: () => void;
   onTimelineZoomChange: (zoom: number) => void;
@@ -234,9 +238,12 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
   onDuplicateSelected,
   onSplitCaptionAtPlayhead,
   onDeleteSelected,
+  timelineSize = "standard",
+  onOpenStories,
 }) => {
   const trackRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const playheadHandleRef = useRef<HTMLButtonElement>(null);
   const [dragState, setDragState] = useState<DragState>(null);
   const [marqueeMode, setMarqueeMode] = useState(false);
   const [videoTrimPreview, setVideoTrimPreview] = useState<{
@@ -792,15 +799,53 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
   const trimEndPct = (effectiveTrimEnd / timelineSpan) * 100;
   const playheadPct = (currentTime / timelineSpan) * 100;
   const hasAudioItems = musicTracks.length > 0 || voiceovers.length > 0;
+  const isAtLastPosition =
+    Math.max(safeDuration, clipsEndSec) > 0 &&
+    currentTime >= Math.max(safeDuration, clipsEndSec) - 0.08;
+
+  useEffect(() => {
+    const sc = scrollContainerRef.current;
+    const tr = trackRef.current;
+    if (!sc || !tr) return;
+    const ratio = Math.max(0, Math.min(1, currentTime / Math.max(1, timelineSpan)));
+    const playheadX = ratio * tr.scrollWidth;
+    const pad = 32;
+    if (playheadX < sc.scrollLeft + pad || playheadX > sc.scrollLeft + sc.clientWidth - pad) {
+      sc.scrollTo({
+        left: Math.max(0, playheadX - sc.clientWidth * 0.72),
+        behavior: dragState?.kind === "playhead" ? "auto" : "smooth",
+      });
+    }
+    if (isAtLastPosition) {
+      const ae = document.activeElement as HTMLElement | null;
+      const typing =
+        ae &&
+        (ae.tagName === "INPUT" ||
+          ae.tagName === "TEXTAREA" ||
+          ae.tagName === "SELECT" ||
+          ae.isContentEditable);
+      if (!typing) {
+        playheadHandleRef.current?.focus({ preventScroll: true });
+      }
+    }
+  }, [currentTime, timelineSpan, zoom, isAtLastPosition, dragState?.kind]);
+
+  const timelineHeightClass =
+    timelineSize === "compact"
+      ? "h-36 sm:h-40 md:h-44"
+      : timelineSize === "expanded"
+      ? "h-56 sm:h-64 md:h-72"
+      : "h-44 sm:h-52 md:h-56";
 
   return (
     <section
+      data-testid="bottom-timeline-section"
       onContextMenu={(e) => openTimelineContextMenu(e, selectedItem, "Timeline")}
-      className="h-56 shrink-0 border-t border-[#25253d] bg-[#101116] flex flex-col select-none"
+      className={`${timelineHeightClass} shrink-0 border-t border-[#25253d] bg-[#101116] flex flex-col select-none`}
     >
       {/* Clean Top Timeline Controls Strip */}
-      <div className="h-8 shrink-0 px-3 bg-[#13141c] border-b border-white/[0.05] flex items-center justify-between gap-2">
-        <div className="flex items-center gap-0.5">
+      <div className="h-8 shrink-0 px-2 sm:px-3 bg-[#13141c] border-b border-white/[0.05] flex items-center justify-between gap-2 overflow-x-auto">
+        <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
             data-testid="timeline-split-btn"
@@ -808,32 +853,35 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
             disabled={!selectedItem}
             title={
               selectedItem
-                ? `Split selected ${selectedItem.kind} at playhead (S)`
-                : "Select an element or timeline item first to split (S)"
+                ? `Cut selected ${selectedItem.kind} at playhead (S)`
+                : "Click a clip or text first, then click Cut"
             }
-            className="p-1.5 rounded-md text-zinc-400 hover:text-white hover:bg-white/5 disabled:opacity-30 transition"
+            className="px-2 py-1 rounded-md text-zinc-300 hover:text-white hover:bg-white/5 disabled:opacity-30 flex items-center gap-1 text-[10px] font-medium transition"
           >
             <Scissors className="w-3.5 h-3.5" />
+            <span>Cut</span>
           </button>
           <button
             type="button"
             data-testid="timeline-duplicate-btn"
             onClick={onDuplicateSelected}
             disabled={selectionCount === 0}
-            title="Duplicate selected item(s) (Ctrl+D)"
-            className="p-1.5 rounded-md text-zinc-400 hover:text-white hover:bg-white/5 disabled:opacity-30 transition"
+            title="Copy selected item (Ctrl+D)"
+            className="px-2 py-1 rounded-md text-zinc-300 hover:text-white hover:bg-white/5 disabled:opacity-30 flex items-center gap-1 text-[10px] font-medium transition"
           >
             <Copy className="w-3.5 h-3.5" />
+            <span>Copy</span>
           </button>
           <button
             type="button"
             data-testid="timeline-delete-btn"
             onClick={onDeleteSelected}
             disabled={selectionCount === 0}
-            title="Delete selected item(s) (Del)"
-            className="p-1.5 rounded-md text-zinc-400 hover:text-rose-400 hover:bg-white/5 disabled:opacity-30 transition"
+            title="Delete selected item (Del)"
+            className="px-2 py-1 rounded-md text-zinc-300 hover:text-rose-400 hover:bg-white/5 disabled:opacity-30 flex items-center gap-1 text-[10px] font-medium transition"
           >
             <Trash2 className="w-3.5 h-3.5" />
+            <span>Delete</span>
           </button>
 
           <div className="w-px h-3.5 bg-white/[0.08] mx-1" />
@@ -883,6 +931,19 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
             <span>+ Video</span>
           </button>
 
+          {onOpenStories && (
+            <button
+              type="button"
+              data-testid="timeline-stories-btn"
+              onClick={onOpenStories}
+              title="Organize story scenes and beats"
+              className="px-2 py-0.5 rounded bg-[#1b1c26] hover:bg-[#252736] border border-white/[0.07] text-[10px] font-medium text-zinc-300 hover:text-white flex items-center gap-1 transition"
+            >
+              <BookOpen className="w-3 h-3 text-[#a29bfe]" />
+              <span>Stories</span>
+            </button>
+          )}
+
           {selectedItem?.kind === "video" &&
             clips.length > 1 &&
             (() => {
@@ -915,13 +976,13 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
             })()}
         </div>
 
-        <div className="font-mono text-[11px] text-zinc-400 tabular-nums flex items-center gap-1.5">
+        <div className="font-mono text-[10px] sm:text-[11px] text-zinc-400 tabular-nums flex items-center gap-1 sm:gap-1.5 shrink-0">
           <span className="text-zinc-100 font-semibold">{formatTimecode(currentTime)}</span>
           <span className="text-zinc-600">/</span>
           <span>{formatTimecode(displayDuration)}</span>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
           <button
             type="button"
             data-testid="timeline-zoom-out"
@@ -1202,6 +1263,9 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
                 <>
                   {clips.map((clip, idx) => {
                     const isSel = isTimelineSelected("video", clip.id);
+                    const isPlayheadOnSlide =
+                      currentTime >= clip.start - 0.01 &&
+                      currentTime < clip.start + clip.duration - 0.01;
                     const activePreview =
                       videoTrimPreview && videoTrimPreview.id === clip.id
                         ? videoTrimPreview
@@ -1211,11 +1275,16 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
                     const dispOffset = activePreview
                       ? activePreview.offsetSec ?? (clip.source_offset || 0)
                       : clip.source_offset || 0;
-                    const clipLeft = toPct(dispStart);
-                    const clipW = `${Math.max(4, (dispDur / timelineSpan) * 100)}%`;
-                    const leftGap = idx > 0 ? 12 : 0;
-                    const rightGap = idx < clips.length - 1 ? 12 : 0;
                     const nextClip = idx < clips.length - 1 ? clips[idx + 1] : null;
+                    const clipLeft = toPct(dispStart);
+                    const rawPct = Math.max(0.8, (dispDur / timelineSpan) * 100);
+                    const slotPct = nextClip
+                      ? Math.max(0.8, ((nextClip.start - dispStart) / timelineSpan) * 100)
+                      : rawPct;
+                    const clipW = `${Math.min(rawPct, slotPct)}%`;
+                    const safeGapPx = rawPct > 4 ? 10 : 2;
+                    const leftGap = idx > 0 ? safeGapPx : 0;
+                    const rightGap = idx < clips.length - 1 ? safeGapPx : 0;
                     const junctionTx =
                       nextClip?.transition && nextClip.transition !== "none"
                         ? nextClip.transition
@@ -1293,7 +1362,7 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
                               ? " — Drag card to reorder slide, or drag edges to trim"
                               : " — Drag left/right edges to trim clip"
                           }`}
-                          className={`group/clip absolute inset-y-0 rounded-xl px-3 py-1.5 flex flex-col justify-between overflow-hidden transition ${
+                          className={`group/clip absolute inset-y-0 rounded-xl px-2.5 py-1.5 flex flex-col justify-between overflow-hidden transition ${
                             reorderPreview?.active && reorderPreview.id === clip.id
                               ? "opacity-55 scale-[0.98] cursor-grabbing ring-2 ring-sky-400 z-30"
                               : clips.length > 1
@@ -1301,18 +1370,30 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
                               : "cursor-pointer"
                           } ${
                             isSel
-                              ? `bg-white text-zinc-900 ring-2 ring-[#a855f7] border border-white ${
+                              ? `bg-[#141724] text-white ring-2 ring-white border border-white ${
+                                  hasClipAnim
+                                    ? "shadow-[0_0_18px_rgba(168,85,247,0.85)]"
+                                    : "shadow-[0_0_14px_rgba(139,92,246,0.55)]"
+                                }`
+                              : isPlayheadOnSlide
+                              ? `bg-[#141724] text-white ring-2 ring-[#a855f7] border border-white/80 ${
                                   hasClipAnim
                                     ? "shadow-[0_0_18px_rgba(168,85,247,0.75)]"
-                                    : "shadow-md"
+                                    : "shadow-[0_0_12px_rgba(168,85,247,0.4)]"
                                 }`
-                              : `bg-[#f4f4f6] text-zinc-900 border border-white/70 hover:ring-2 hover:ring-[#a855f7]/70 ${
+                              : `bg-[#141724] text-white border border-white/20 hover:ring-2 hover:ring-[#a855f7]/80 ${
                                   hasClipAnim
-                                    ? "shadow-[0_0_16px_rgba(168,85,247,0.6)] ring-1 ring-[#a855f7]/60"
+                                    ? "shadow-[0_0_14px_rgba(168,85,247,0.55)] ring-1 ring-[#a855f7]/60"
                                     : ""
                                 }`
                           }`}
                         >
+                          <SlideFilmstrip
+                            clip={clip}
+                            dispDur={dispDur}
+                            dispOffset={dispOffset}
+                          />
+                          <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/55 via-black/15 to-black/65" />
                           <div
                             data-testid={`clip-trim-left-${idx}`}
                             onPointerDown={(e) => {
@@ -1329,26 +1410,30 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
                               });
                             }}
                             title="Drag left-to-right to crop start of video"
-                            className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-[#7c3aed]/35 rounded-l-xl z-20"
+                            className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-white/40 rounded-l-xl z-20"
                           />
-                          <div className="text-[10px] font-medium text-zinc-500 truncate flex items-center gap-1 pointer-events-none">
-                            <Film className="w-3 h-3 text-[#7c3aed] shrink-0" />
-                            <span className="truncate">{clip.label}</span>
+                          <div className="relative z-10 text-[10px] font-medium text-white truncate flex items-center gap-1 pointer-events-none drop-shadow">
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-black/60 backdrop-blur-xs truncate max-w-full">
+                              <Film className="w-2.5 h-2.5 text-[#c4b5fd] shrink-0" />
+                              <span className="truncate">{clip.label}</span>
+                            </span>
                             {dispOffset > 0.05 && (
                               <span
                                 data-testid={`clip-crop-badge-${idx}`}
-                                className="px-1 rounded bg-amber-500/20 text-amber-800 font-mono text-[8px] shrink-0"
+                                className="px-1 py-0.5 rounded bg-amber-500/90 text-slate-950 font-mono font-bold text-[8px] shrink-0"
                               >
                                 In+{dispOffset.toFixed(1)}s
                               </span>
                             )}
                           </div>
-                          <div className="text-[11px] font-semibold text-zinc-900 tabular-nums pointer-events-none flex items-center justify-between gap-1">
-                            <span>{dispDur.toFixed(1)}s</span>
+                          <div className="relative z-10 text-[10px] font-semibold text-white tabular-nums pointer-events-none flex items-center justify-between gap-1">
+                            <span className="px-1.5 py-0.2 rounded bg-black/60 backdrop-blur-xs">
+                              {dispDur.toFixed(1)}s
+                            </span>
                             {hasClipAnim && (
                               <span
                                 data-testid={`clip-anim-shadow-${idx}`}
-                                className="px-1 py-0.2 rounded bg-purple-600/15 text-purple-700 text-[9px] font-semibold inline-flex items-center gap-0.5 shadow-[0_0_8px_rgba(168,85,247,0.45)]"
+                                className="px-1.5 py-0.2 rounded bg-[#6c5ce7]/90 text-white text-[9px] font-semibold inline-flex items-center gap-0.5 shadow-[0_0_8px_rgba(168,85,247,0.65)]"
                               >
                                 <Sparkles className="w-2.5 h-2.5" />
                                 FX
@@ -1368,7 +1453,7 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
                               });
                             }}
                             title="Drag right edge to trim clip duration"
-                            className="absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-[#7c3aed]/35 rounded-r-xl z-20"
+                            className="absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-white/40 rounded-r-xl z-20"
                           />
                         </div>
 
@@ -1639,6 +1724,17 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
                       (Math.min(safeDuration, m.duration) / timelineSpan) * 100
                     );
                     const isSel = isTimelineSelected("music", m.id);
+                    const beatStepSec = 60 / Math.max(60, Math.min(180, m.bpm || 96));
+                    const beatOffsets: number[] =
+                      m.beat_markers && m.beat_markers.length > 0
+                        ? m.beat_markers.filter((bt) => bt > 0.05 && bt < m.duration - 0.05)
+                        : (() => {
+                            const arr: number[] = [];
+                            for (let bt = beatStepSec; bt < m.duration - 0.05 && arr.length < 140; bt += beatStepSec) {
+                              arr.push(Number(bt.toFixed(2)));
+                            }
+                            return arr;
+                          })();
                     return (
                       <div
                         key={m.id}
@@ -1671,12 +1767,33 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
                           top: `${lane * 22 + 4}px`,
                           height: "19px",
                         }}
-                        className={`group absolute rounded-md px-2 text-[9px] font-medium text-white flex items-center gap-1 truncate cursor-grab active:cursor-grabbing z-10 border ${
+                        className={`group absolute rounded-md px-2 text-[9px] font-medium text-white flex items-center gap-1 overflow-hidden cursor-grab active:cursor-grabbing z-10 border ${
                           isSel
                             ? "bg-emerald-500 border-white"
                             : "bg-emerald-600/85 hover:bg-emerald-500 border-emerald-300/40"
                         }`}
                       >
+                        {/* Musical Beat Lines & Waveform Rhythm Bars */}
+                        <div
+                          data-testid={`music-beats-layer-${m.id}`}
+                          className="pointer-events-none absolute inset-0 overflow-hidden"
+                        >
+                          {beatOffsets.map((bt, bIdx) => {
+                            const leftPct = Math.max(0, Math.min(100, (bt / Math.max(0.2, m.duration)) * 100));
+                            const isDownbeat = bIdx % 4 === 0;
+                            return (
+                              <span
+                                key={`${m.id}-b-${bIdx}`}
+                                style={{ left: `${leftPct}%` }}
+                                className={`absolute bottom-0 ${
+                                  isDownbeat
+                                    ? "top-0 w-[1.5px] bg-white/75 shadow-[0_0_4px_rgba(6,182,212,0.95)]"
+                                    : "top-1.5 w-[1px] bg-cyan-200/55"
+                                }`}
+                              />
+                            );
+                          })}
+                        </div>
                         <div
                           onPointerDown={(e) => {
                             e.stopPropagation();
@@ -1688,10 +1805,10 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
                             });
                           }}
                           title="Drag left side to set Music Start"
-                          className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-white/60 rounded-l"
+                          className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-white/60 rounded-l z-20"
                         />
-                        <Music className="w-2.5 h-2.5 shrink-0 ml-0.5" />
-                        <span className="truncate">{m.title}</span>
+                        <Music className="w-2.5 h-2.5 shrink-0 ml-0.5 relative z-10 drop-shadow" />
+                        <span className="truncate relative z-10 drop-shadow">{m.title}</span>
                         <div
                           onPointerDown={(e) => {
                             e.stopPropagation();
@@ -1805,13 +1922,29 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
             </div>
           )}
 
-          {/* Crisp White Playhead Needle with Top Cap matching Screenshot */}
+          {/* Crisp White Playhead Needle with Interactive Focusable Top Cap */}
           <div
             data-testid="timeline-playhead"
             style={{ left: `${Math.max(0, Math.min(100, playheadPct))}%` }}
             className="pointer-events-none absolute top-0 bottom-0 w-[2px] -translate-x-1/2 bg-white shadow-[0_0_8px_rgba(255,255,255,0.6)] z-30"
           >
-            <div className="w-2.5 h-2.5 -ml-[4px] -mt-0.5 bg-white rotate-45 rounded-[2px] shadow" />
+            <button
+              ref={playheadHandleRef}
+              type="button"
+              data-testid="timeline-playhead-handle"
+              aria-label="Playhead position"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                e.currentTarget.focus();
+                setDragState({ kind: "playhead" });
+              }}
+              title="Drag playhead or use Left/Right arrows"
+              className={`pointer-events-auto block w-3 h-3 -ml-[5px] -mt-0.5 rotate-45 rounded-[2px] shadow cursor-ew-resize transition focus:outline-none ${
+                isAtLastPosition
+                  ? "bg-[#a855f7] ring-2 ring-white shadow-[0_0_12px_rgba(168,85,247,0.95)]"
+                  : "bg-white focus:ring-2 focus:ring-sky-400"
+              }`}
+            />
           </div>
         </div>
       </div>

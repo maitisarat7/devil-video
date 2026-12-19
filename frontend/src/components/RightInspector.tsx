@@ -11,7 +11,9 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Crop,
   Download,
+  Eye,
   FileText,
   Film,
   Group,
@@ -30,8 +32,16 @@ import {
   Underline,
   Ungroup,
   Volume2,
+  Wand2,
   X,
 } from "lucide-react";
+import {
+  colorizeBwImageDataUrl,
+  cutoutImageBackgroundDataUrl,
+  upscaleImageDataUrl,
+  type ColorizePreset,
+} from "../utils/imageProcessing";
+import { detectAudioBeats, syncClipsToBeats } from "../utils/audioBeats";
 import {
   CANVAS_SIZE_PRESETS,
   CAPTION_ANIMATIONS,
@@ -66,6 +76,7 @@ import { buildSrtContent, formatTimecode } from "../utils/time";
 import { getClipSpeedAt } from "../utils/timelineAnimation";
 import { previewVoiceWithVariety, stopVoicePreview } from "../utils/voicePreview";
 import type { SelectedTimelineItem } from "./BottomTimeline";
+import { ExportPreviewModal } from "./ExportPreviewModal";
 
 export type RightInspectorTab =
   | "video"
@@ -90,6 +101,7 @@ interface RightInspectorProps {
   exportProgress: number | null;
   lastExport: ExportResult | null;
   onSelectTab: (tab: RightInspectorTab) => void;
+  onClosePanel?: () => void;
   onClearSelection: () => void;
   onSeek: (time: number) => void;
   onChangeClips: (clips: VideoClipItem[]) => void;
@@ -106,6 +118,7 @@ interface RightInspectorProps {
   onResizeClip: (clipId: string, newDuration: number, nextSourceOffset?: number) => void;
   onTrimChange: (trimStart: number, trimEnd: number) => void;
   onToggleNormalizeAudio: (normalize: boolean) => void;
+  onChangeAudioDenoise?: (enabled: boolean, strength: number) => void;
   onReplayAnimation: () => void;
   onPreviewTransition: (xfade: string) => void;
   onOpenLeftTransitions?: () => void;
@@ -118,6 +131,7 @@ interface RightInspectorProps {
   onUngroupSelected: () => void;
   selectedEffectPreset?: VideoEffectPreset | null;
   onChangeVideoEffect?: (effect: VideoEffectConfig | null) => void;
+  localVideoUrl?: string | null;
   onExportMp4: (opts: {
     burn_subtitles: boolean;
     normalize_audio: boolean;
@@ -143,6 +157,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   exportProgress,
   lastExport,
   onSelectTab,
+  onClosePanel,
   onClearSelection,
   onSeek,
   onChangeClips,
@@ -159,6 +174,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   onResizeClip,
   onTrimChange,
   onToggleNormalizeAudio,
+  onChangeAudioDenoise,
   onReplayAnimation,
   onPreviewTransition,
   onOpenLeftTransitions,
@@ -171,6 +187,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   onUngroupSelected,
   selectedEffectPreset = null,
   onChangeVideoEffect,
+  localVideoUrl = null,
   onExportMp4,
   onDownloadExport,
 }) => {
@@ -178,6 +195,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   const [fps, setFps] = useState("30 fps");
   const [quality, setQuality] = useState("High");
   const [showAdvancedExport, setShowAdvancedExport] = useState(false);
+  const [showPreExportPreview, setShowPreExportPreview] = useState(false);
   const [burnSubtitles, setBurnSubtitles] = useState(true);
   const [includeSrt, setIncludeSrt] = useState(true);
 
@@ -206,7 +224,41 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   );
 
   const [playingId, setPlayingId] = useState<string | null>(null);
+  const [aiImageBusy, setAiImageBusy] = useState<string | null>(null);
+  const [colorizePreset, setColorizePreset] = useState<ColorizePreset>("natural");
+  const [beatsStatus, setBeatsStatus] = useState<string>("");
   const audioPreviewRef = useRef<HTMLAudioElement | null>(null);
+
+  const handleRunBeatsSync = async () => {
+    const music = project.music_tracks[0];
+    const audioSrc =
+      music?.audioUrl ||
+      (music?.filename ? `/api/media/uploads/${encodeURIComponent(music.filename)}` : undefined);
+    setBeatsStatus("Detecting BPM & beat markers...");
+    try {
+      const detected = await detectAudioBeats(
+        audioSrc,
+        Math.max(4, project.metadata.duration || 10),
+        122
+      );
+      const nextClips = syncClipsToBeats(project.clips, detected.beats, 2);
+      onChangeClips(nextClips);
+      if (music) {
+        onChangeMusicTracks(
+          project.music_tracks.map((tr, i) =>
+            i === 0
+              ? { ...tr, bpm: detected.bpm, beat_markers: detected.beats }
+              : tr
+          )
+        );
+      }
+      setBeatsStatus(
+        `Synced ${nextClips.length} clips cleanly to ${detected.bpm} BPM (${detected.beats.length} beats).`
+      );
+    } catch {
+      setBeatsStatus("Could not analyze audio beats.");
+    }
+  };
 
   const style = project.subtitle_style;
   const maxDur = Math.max(1, project.metadata.duration || 5);
@@ -317,7 +369,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
     return (
       <aside
         data-testid="right-inspector"
-        className="w-[272px] lg:w-[292px] shrink-0 border-l border-[#25253d] bg-[#141422] flex flex-col min-h-0 select-none"
+        className="absolute lg:static top-0 bottom-0 right-0 z-40 w-[min(292px,88vw)] sm:w-[280px] lg:w-[292px] shrink-0 border-l border-[#25253d] bg-[#141422] flex flex-col min-h-0 select-none shadow-2xl lg:shadow-none"
       >
         <div
           data-testid="right-effect-panel"
@@ -357,7 +409,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
           </div>
           <button
             type="button"
-            onClick={() => onSelectTab("video")}
+            data-testid="right-inspector-close-btn"
+            onClick={() => {
+              onSelectTab("video");
+              onClosePanel?.();
+            }}
             title="Close Effect Settings"
             className="p-1 rounded-md text-zinc-400 hover:text-white hover:bg-white/5 transition"
           >
@@ -540,6 +596,26 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             </div>
           )}
         </div>
+        <ExportPreviewModal
+          isOpen={showPreExportPreview}
+          project={project}
+          localVideoUrl={localVideoUrl}
+          burnSubtitles={burnSubtitles}
+          format={exportFormat}
+          fps={fps}
+          quality={quality}
+          onClose={() => setShowPreExportPreview(false)}
+          onConfirmExport={() =>
+            onExportMp4({
+              burn_subtitles: burnSubtitles,
+              normalize_audio: project.normalize_audio,
+              include_srt: includeSrt,
+              format: exportFormat,
+              fps: parseInt(fps, 10) || 30,
+              quality,
+            })
+          }
+        />
       </aside>
     );
   }
@@ -549,7 +625,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
     return (
       <aside
         data-testid="right-inspector"
-        className="w-[272px] lg:w-[292px] shrink-0 border-l border-[#25253d] bg-[#141422] flex flex-col min-h-0 select-none"
+        className="absolute lg:static top-0 bottom-0 right-0 z-40 w-[min(292px,88vw)] sm:w-[280px] lg:w-[292px] shrink-0 border-l border-[#25253d] bg-[#141422] flex flex-col min-h-0 select-none shadow-2xl lg:shadow-none"
       >
         <div className="h-11 shrink-0 px-4 border-b border-[#25253d] flex items-center justify-between">
           <span className="text-[13px] font-semibold text-zinc-100">
@@ -557,7 +633,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
           </span>
           <button
             type="button"
-            onClick={() => onSelectTab("video")}
+            data-testid="right-inspector-close-btn"
+            onClick={() => {
+              onSelectTab("video");
+              onClosePanel?.();
+            }}
             title="Close Export Settings"
             className="p-1 rounded-md text-zinc-400 hover:text-white hover:bg-white/5 transition"
           >
@@ -695,6 +775,17 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
           <button
             type="button"
+            data-testid="preview-before-export-btn"
+            disabled={!!isBusy}
+            onClick={() => setShowPreExportPreview(true)}
+            className="w-full py-2 rounded-xl bg-[#1b1b2e] hover:bg-[#252542] border border-[#2c2c48] hover:border-[#6c5ce7] disabled:opacity-50 text-xs font-semibold text-zinc-100 flex items-center justify-center gap-2 transition"
+          >
+            <Eye className="w-3.5 h-3.5 text-[#a29bfe]" />
+            <span>Preview Before Export</span>
+          </button>
+
+          <button
+            type="button"
             data-testid="right-export-video-btn"
             disabled={!!isBusy}
             onClick={() =>
@@ -748,6 +839,13 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   {lastExport.mp4_filename}
                 </span>
               </div>
+              <video
+                data-testid="exported-video-player"
+                src={lastExport.mp4_url}
+                controls
+                playsInline
+                className="w-full rounded-lg bg-black max-h-40 object-contain border border-white/10"
+              />
               <button
                 type="button"
                 data-testid="download-exported-video-btn"
@@ -782,6 +880,26 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             </div>
           )}
         </div>
+        <ExportPreviewModal
+          isOpen={showPreExportPreview}
+          project={project}
+          localVideoUrl={localVideoUrl}
+          burnSubtitles={burnSubtitles}
+          format={exportFormat}
+          fps={fps}
+          quality={quality}
+          onClose={() => setShowPreExportPreview(false)}
+          onConfirmExport={() =>
+            onExportMp4({
+              burn_subtitles: burnSubtitles,
+              normalize_audio: project.normalize_audio,
+              include_srt: includeSrt,
+              format: exportFormat,
+              fps: parseInt(fps, 10) || 30,
+              quality,
+            })
+          }
+        />
       </aside>
     );
   }
@@ -802,7 +920,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
     return (
       <aside
         data-testid="right-inspector"
-        className="w-[272px] lg:w-[292px] shrink-0 border-l border-[#25253d] bg-[#141422] flex flex-col min-h-0 select-none"
+        className="absolute lg:static top-0 bottom-0 right-0 z-40 w-[min(292px,88vw)] sm:w-[280px] lg:w-[292px] shrink-0 border-l border-[#25253d] bg-[#141422] flex flex-col min-h-0 select-none shadow-2xl lg:shadow-none"
       >
         <div
           data-testid="right-context-caption"
@@ -1186,6 +1304,26 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             </div>
           </div>
         </div>
+        <ExportPreviewModal
+          isOpen={showPreExportPreview}
+          project={project}
+          localVideoUrl={localVideoUrl}
+          burnSubtitles={burnSubtitles}
+          format={exportFormat}
+          fps={fps}
+          quality={quality}
+          onClose={() => setShowPreExportPreview(false)}
+          onConfirmExport={() =>
+            onExportMp4({
+              burn_subtitles: burnSubtitles,
+              normalize_audio: project.normalize_audio,
+              include_srt: includeSrt,
+              format: exportFormat,
+              fps: parseInt(fps, 10) || 30,
+              quality,
+            })
+          }
+        />
       </aside>
     );
   }
@@ -1195,7 +1333,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
     return (
       <aside
         data-testid="right-inspector"
-        className="w-[272px] lg:w-[292px] shrink-0 border-l border-[#25253d] bg-[#141422] flex flex-col min-h-0 select-none"
+        className="absolute lg:static top-0 bottom-0 right-0 z-40 w-[min(292px,88vw)] sm:w-[280px] lg:w-[292px] shrink-0 border-l border-[#25253d] bg-[#141422] flex flex-col min-h-0 select-none shadow-2xl lg:shadow-none"
       >
         <div
           data-testid="right-context-audio"
@@ -1418,8 +1556,89 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 className="accent-[#6c5ce7]"
               />
             </label>
+
+            {/* Audio Denoise */}
+            <div className="rounded-xl bg-[#1b1b2e] border border-[#2c2c48] p-2.5 space-y-1.5">
+              <label className="flex items-center justify-between cursor-pointer">
+                <span className="flex items-center gap-1.5 text-zinc-200 text-[11px] font-medium">
+                  <AudioWaveform className="w-3.5 h-3.5 text-sky-400" />
+                  Denoise Audio (Hiss / Hum Filter)
+                </span>
+                <input
+                  data-testid="audio-denoise-checkbox"
+                  type="checkbox"
+                  checked={Boolean(project.audio_denoise)}
+                  onChange={(e) =>
+                    onChangeAudioDenoise?.(
+                      e.target.checked,
+                      project.audio_denoise_strength ?? 0.65
+                    )
+                  }
+                  className="accent-[#6c5ce7]"
+                />
+              </label>
+              {project.audio_denoise && (
+                <label className="block space-y-0.5">
+                  <div className="flex justify-between text-[10px] text-zinc-400">
+                    <span>Noise Reduction Strength</span>
+                    <span className="font-mono text-sky-300">
+                      {Math.round((project.audio_denoise_strength ?? 0.65) * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.1}
+                    max={1.0}
+                    step={0.05}
+                    value={project.audio_denoise_strength ?? 0.65}
+                    onChange={(e) =>
+                      onChangeAudioDenoise?.(true, Number(e.target.value))
+                    }
+                    className="w-full accent-sky-400 h-1"
+                  />
+                </label>
+              )}
+            </div>
+
+            {/* BeatsClips Auto Sync */}
+            <div className="rounded-xl bg-[#1b1b2e] border border-[#2c2c48] p-2.5 space-y-1.5">
+              <button
+                type="button"
+                data-testid="audio-beats-sync-btn"
+                onClick={handleRunBeatsSync}
+                className="w-full py-1.5 px-2.5 rounded-lg bg-[#6c5ce7]/25 hover:bg-[#6c5ce7]/40 border border-[#6c5ce7]/50 text-[11px] font-semibold text-white flex items-center justify-center gap-1.5 transition"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-[#a29bfe]" />
+                BeatsClips: Sync Slides to Beats
+              </button>
+              {beatsStatus && (
+                <div className="text-[10px] text-emerald-300 font-mono">
+                  {beatsStatus}
+                </div>
+              )}
+            </div>
           </div>
         </div>
+        <ExportPreviewModal
+          isOpen={showPreExportPreview}
+          project={project}
+          localVideoUrl={localVideoUrl}
+          burnSubtitles={burnSubtitles}
+          format={exportFormat}
+          fps={fps}
+          quality={quality}
+          onClose={() => setShowPreExportPreview(false)}
+          onConfirmExport={() =>
+            onExportMp4({
+              burn_subtitles: burnSubtitles,
+              normalize_audio: project.normalize_audio,
+              include_srt: includeSrt,
+              format: exportFormat,
+              fps: parseInt(fps, 10) || 30,
+              quality,
+            })
+          }
+        />
       </aside>
     );
   }
@@ -1460,7 +1679,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
     return (
       <aside
         data-testid="right-inspector"
-        className="w-[272px] lg:w-[292px] shrink-0 border-l border-[#25253d] bg-[#141422] flex flex-col min-h-0 select-none"
+        className="absolute lg:static top-0 bottom-0 right-0 z-40 w-[min(292px,88vw)] sm:w-[280px] lg:w-[292px] shrink-0 border-l border-[#25253d] bg-[#141422] flex flex-col min-h-0 select-none shadow-2xl lg:shadow-none"
       >
         <div
           data-testid="right-context-video"
@@ -1724,6 +1943,95 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             </div>
           </div>
 
+          {/* Frame Crop & Aspect Reframe */}
+          <div className="space-y-2 pb-3 border-b border-[#25253d]">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-zinc-100 flex items-center gap-1.5">
+                <Crop className="w-3.5 h-3.5 text-[#a29bfe]" />
+                Crop &amp; Reframe
+              </span>
+              <button
+                type="button"
+                data-testid="video-crop-reset-btn"
+                onClick={() =>
+                  onChangeClips(
+                    project.clips.map((c) =>
+                      c.id === selectedVideo.id
+                        ? { ...c, crop: { top: 0, right: 0, bottom: 0, left: 0 } }
+                        : c
+                    )
+                  )
+                }
+                className="text-[10px] text-[#a29bfe] hover:text-white"
+              >
+                Reset
+              </button>
+            </div>
+            <div className="grid grid-cols-4 gap-1">
+              {[
+                { label: "Full", crop: { top: 0, right: 0, bottom: 0, left: 0 } },
+                { label: "16:9", crop: { top: 10, right: 0, bottom: 10, left: 0 } },
+                { label: "9:16", crop: { top: 0, right: 24, bottom: 0, left: 24 } },
+                { label: "1:1", crop: { top: 0, right: 16, bottom: 0, left: 16 } },
+              ].map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() =>
+                    onChangeClips(
+                      project.clips.map((c) =>
+                        c.id === selectedVideo.id ? { ...c, crop: preset.crop } : c
+                      )
+                    )
+                  }
+                  className="py-1 rounded bg-[#1b1b2e] hover:bg-[#272742] border border-[#2c2c48] text-[10px] text-zinc-200"
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+            <div className="grid grid-cols-2 gap-1.5 font-mono text-[10px]">
+              {(["top", "right", "bottom", "left"] as const).map((edge) => {
+                const val = selectedVideo.crop?.[edge] ?? 0;
+                return (
+                  <label
+                    key={edge}
+                    className="bg-[#1b1b2e] border border-[#2c2c48] rounded px-2 py-1 flex items-center justify-between"
+                  >
+                    <span className="text-zinc-500 capitalize">{edge} %</span>
+                    <input
+                      data-testid={`video-crop-${edge}`}
+                      type="number"
+                      min={0}
+                      max={45}
+                      value={val}
+                      onChange={(e) => {
+                        const nextVal = Math.max(0, Math.min(45, Number(e.target.value) || 0));
+                        onChangeClips(
+                          project.clips.map((c) =>
+                            c.id === selectedVideo.id
+                              ? {
+                                  ...c,
+                                  crop: {
+                                    top: c.crop?.top ?? 0,
+                                    right: c.crop?.right ?? 0,
+                                    bottom: c.crop?.bottom ?? 0,
+                                    left: c.crop?.left ?? 0,
+                                    [edge]: nextVal,
+                                  },
+                                }
+                              : c
+                          )
+                        );
+                      }}
+                      className="w-10 bg-transparent text-right text-white outline-none"
+                    />
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+
           {/* Video Intro/Outro Transitions */}
           <div className="space-y-2 pb-3 border-b border-[#25253d]">
             <div className="flex items-center justify-between">
@@ -1813,6 +2121,26 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             </div>
           </div>
         </div>
+        <ExportPreviewModal
+          isOpen={showPreExportPreview}
+          project={project}
+          localVideoUrl={localVideoUrl}
+          burnSubtitles={burnSubtitles}
+          format={exportFormat}
+          fps={fps}
+          quality={quality}
+          onClose={() => setShowPreExportPreview(false)}
+          onConfirmExport={() =>
+            onExportMp4({
+              burn_subtitles: burnSubtitles,
+              normalize_audio: project.normalize_audio,
+              include_srt: includeSrt,
+              format: exportFormat,
+              fps: parseInt(fps, 10) || 30,
+              quality,
+            })
+          }
+        />
       </aside>
     );
   }
@@ -1866,7 +2194,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
     return (
       <aside
         data-testid="right-inspector"
-        className="w-[272px] lg:w-[292px] shrink-0 border-l border-[#25253d] bg-[#141422] flex flex-col min-h-0 select-none"
+        className="absolute lg:static top-0 bottom-0 right-0 z-40 w-[min(292px,88vw)] sm:w-[280px] lg:w-[292px] shrink-0 border-l border-[#25253d] bg-[#141422] flex flex-col min-h-0 select-none shadow-2xl lg:shadow-none"
       >
         <div
           data-testid="right-element-panel"
@@ -2059,6 +2387,218 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     <p className="text-[10px] text-zinc-500 leading-snug">
                       Aspect ratio is always preserved — images never stretch.
                     </p>
+                  </div>
+
+                  {/* Image Editing (Adjustments + Flip + Radius + Crop) */}
+                  <div className="space-y-2 border-t border-[#25253d] pt-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold text-zinc-200">
+                        Image Editing &amp; Adjustments
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateOverlay({
+                            brightness: 100,
+                            contrast: 100,
+                            saturation: 100,
+                            blur: 0,
+                            grayscale: false,
+                            flip_h: false,
+                            flip_v: false,
+                            border_radius: 0,
+                            crop: { top: 0, right: 0, bottom: 0, left: 0 },
+                          })
+                        }
+                        className="text-[10px] text-[#a29bfe] hover:text-white"
+                      >
+                        Reset
+                      </button>
+                    </div>
+                    {(
+                      [
+                        { key: "brightness", label: "Brightness", min: 40, max: 180, def: 100, unit: "%" },
+                        { key: "contrast", label: "Contrast", min: 40, max: 180, def: 100, unit: "%" },
+                        { key: "saturation", label: "Saturation", min: 0, max: 200, def: 100, unit: "%" },
+                        { key: "blur", label: "Blur", min: 0, max: 12, def: 0, unit: "px" },
+                        { key: "border_radius", label: "Corners", min: 0, max: 48, def: 0, unit: "px" },
+                      ] as const
+                    ).map((ctl) => {
+                      const v = Number((selectedOverlay as unknown as Record<string, unknown>)[ctl.key] ?? ctl.def);
+                      return (
+                        <label key={ctl.key} className="block space-y-0.5">
+                          <div className="flex justify-between text-[10px] text-zinc-400">
+                            <span>{ctl.label}</span>
+                            <span className="font-mono text-zinc-200">
+                              {v}
+                              {ctl.unit}
+                            </span>
+                          </div>
+                          <input
+                            data-testid={`image-edit-${ctl.key}`}
+                            type="range"
+                            min={ctl.min}
+                            max={ctl.max}
+                            value={v}
+                            onChange={(e) =>
+                              updateOverlay({ [ctl.key]: Number(e.target.value) } as Partial<OverlayItem>)
+                            }
+                            className="w-full accent-[#6c5ce7] h-1"
+                          />
+                        </label>
+                      );
+                    })}
+
+                    <div className="grid grid-cols-3 gap-1">
+                      <button
+                        type="button"
+                        data-testid="image-flip-h-btn"
+                        onClick={() => updateOverlay({ flip_h: !selectedOverlay.flip_h })}
+                        className={`py-1 rounded text-[10px] border ${
+                          selectedOverlay.flip_h
+                            ? "bg-[#6c5ce7]/25 border-[#6c5ce7] text-white"
+                            : "bg-[#1b1b2e] border-[#2c2c48] text-zinc-300"
+                        }`}
+                      >
+                        Flip H
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="image-flip-v-btn"
+                        onClick={() => updateOverlay({ flip_v: !selectedOverlay.flip_v })}
+                        className={`py-1 rounded text-[10px] border ${
+                          selectedOverlay.flip_v
+                            ? "bg-[#6c5ce7]/25 border-[#6c5ce7] text-white"
+                            : "bg-[#1b1b2e] border-[#2c2c48] text-zinc-300"
+                        }`}
+                      >
+                        Flip V
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="image-grayscale-btn"
+                        onClick={() => updateOverlay({ grayscale: !selectedOverlay.grayscale })}
+                        className={`py-1 rounded text-[10px] border ${
+                          selectedOverlay.grayscale
+                            ? "bg-[#6c5ce7]/25 border-[#6c5ce7] text-white"
+                            : "bg-[#1b1b2e] border-[#2c2c48] text-zinc-300"
+                        }`}
+                      >
+                        B&amp;W
+                      </button>
+                    </div>
+
+                    {/* Image Crop edges */}
+                    <div className="grid grid-cols-4 gap-1 font-mono text-[9px] pt-1">
+                      {(["top", "right", "bottom", "left"] as const).map((edge) => (
+                        <label
+                          key={edge}
+                          className="bg-[#1b1b2e] border border-[#2c2c48] rounded px-1 py-0.5 flex flex-col items-center"
+                        >
+                          <span className="text-zinc-500 uppercase">{edge[0]}%</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={45}
+                            value={selectedOverlay.crop?.[edge] ?? 0}
+                            onChange={(e) =>
+                              updateOverlay({
+                                crop: {
+                                  top: selectedOverlay.crop?.top ?? 0,
+                                  right: selectedOverlay.crop?.right ?? 0,
+                                  bottom: selectedOverlay.crop?.bottom ?? 0,
+                                  left: selectedOverlay.crop?.left ?? 0,
+                                  [edge]: Math.max(0, Math.min(45, Number(e.target.value) || 0)),
+                                },
+                              })
+                            }
+                            className="w-full bg-transparent text-center text-white outline-none"
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* AI Image Studio: Upscale, Cutout, Colorize */}
+                  <div className="space-y-2 border-t border-[#25253d] pt-2.5">
+                    <div className="text-[11px] font-semibold text-zinc-200 flex items-center gap-1.5">
+                      <Wand2 className="w-3.5 h-3.5 text-[#a29bfe]" />
+                      AI Image Studio
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        data-testid="image-ai-upscale-btn"
+                        disabled={!selectedOverlay.localUrl || Boolean(aiImageBusy)}
+                        onClick={async () => {
+                          if (!selectedOverlay.localUrl) return;
+                          setAiImageBusy("upscale");
+                          try {
+                            const out = await upscaleImageDataUrl(selectedOverlay.localUrl, 2);
+                            updateOverlay({ localUrl: out });
+                          } finally {
+                            setAiImageBusy(null);
+                          }
+                        }}
+                        className="px-2 py-1.5 rounded bg-[#23233d] hover:bg-[#313157] disabled:opacity-50 text-[10px] font-medium text-emerald-300 border border-emerald-500/30"
+                      >
+                        {aiImageBusy === "upscale" ? "Upscaling..." : "2× Upscale"}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="image-ai-cutout-btn"
+                        disabled={!selectedOverlay.localUrl || Boolean(aiImageBusy)}
+                        onClick={async () => {
+                          if (!selectedOverlay.localUrl) return;
+                          setAiImageBusy("cutout");
+                          try {
+                            const out = await cutoutImageBackgroundDataUrl(
+                              selectedOverlay.localUrl,
+                              46
+                            );
+                            updateOverlay({ localUrl: out });
+                          } finally {
+                            setAiImageBusy(null);
+                          }
+                        }}
+                        className="px-2 py-1.5 rounded bg-[#23233d] hover:bg-[#313157] disabled:opacity-50 text-[10px] font-medium text-sky-300 border border-sky-500/30"
+                      >
+                        {aiImageBusy === "cutout" ? "Cutting..." : "AI Cutout BG"}
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        value={colorizePreset}
+                        onChange={(e) => setColorizePreset(e.target.value as ColorizePreset)}
+                        className="w-24 bg-[#1a1a2e] border border-[#2c2c48] rounded px-1.5 py-1 text-[10px] text-white outline-none"
+                      >
+                        <option value="natural">Natural</option>
+                        <option value="oceanic">Oceanic</option>
+                        <option value="cinema">Cinema</option>
+                        <option value="vibrant">Vibrant</option>
+                      </select>
+                      <button
+                        type="button"
+                        data-testid="image-ai-colorize-btn"
+                        disabled={!selectedOverlay.localUrl || Boolean(aiImageBusy)}
+                        onClick={async () => {
+                          if (!selectedOverlay.localUrl) return;
+                          setAiImageBusy("colorize");
+                          try {
+                            const out = await colorizeBwImageDataUrl(
+                              selectedOverlay.localUrl,
+                              colorizePreset
+                            );
+                            updateOverlay({ localUrl: out, grayscale: false });
+                          } finally {
+                            setAiImageBusy(null);
+                          }
+                        }}
+                        className="flex-1 px-2 py-1.5 rounded bg-[#6c5ce7]/25 hover:bg-[#6c5ce7]/40 disabled:opacity-50 text-[10px] font-semibold text-white border border-[#6c5ce7]/50"
+                      >
+                        {aiImageBusy === "colorize" ? "Colorizing..." : "Colorize B&W"}
+                      </button>
+                    </div>
                   </div>
                 </>
               ) : (
@@ -2690,6 +3230,26 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             </div>
           )}
         </div>
+        <ExportPreviewModal
+          isOpen={showPreExportPreview}
+          project={project}
+          localVideoUrl={localVideoUrl}
+          burnSubtitles={burnSubtitles}
+          format={exportFormat}
+          fps={fps}
+          quality={quality}
+          onClose={() => setShowPreExportPreview(false)}
+          onConfirmExport={() =>
+            onExportMp4({
+              burn_subtitles: burnSubtitles,
+              normalize_audio: project.normalize_audio,
+              include_srt: includeSrt,
+              format: exportFormat,
+              fps: parseInt(fps, 10) || 30,
+              quality,
+            })
+          }
+        />
       </aside>
     );
   }
@@ -2698,9 +3258,9 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   return (
     <aside
       data-testid="right-inspector"
-      className="w-[272px] lg:w-[292px] shrink-0 border-l border-[#25253d] bg-[#141422] flex flex-col min-h-0 select-none"
+      className="absolute lg:static top-0 bottom-0 right-0 z-40 w-[min(292px,88vw)] sm:w-[280px] lg:w-[292px] shrink-0 border-l border-[#25253d] bg-[#141422] flex flex-col min-h-0 select-none shadow-2xl lg:shadow-none"
     >
-      <div className="h-10 shrink-0 px-1.5 border-b border-[#25253d] grid grid-cols-5 text-[10px] font-medium">
+      <div className="h-10 shrink-0 px-1.5 border-b border-[#25253d] grid grid-cols-[repeat(5,minmax(0,1fr))_26px] text-[10px] font-medium">
         {(
           [
             { id: "video", label: "Video" },
@@ -2725,11 +3285,22 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             >
               {tab.label}
               {isAct && (
-                <span className="absolute bottom-0 inset-x-2 h-[2px] rounded-full bg-[#6c5ce7]" />
+                <span className="absolute bottom-0 inset-x-1.5 h-[2px] rounded-full bg-[#6c5ce7]" />
               )}
             </button>
           );
         })}
+        {onClosePanel && (
+          <button
+            type="button"
+            data-testid="right-inspector-close-btn"
+            onClick={onClosePanel}
+            title="Close Properties"
+            className="flex items-center justify-center text-zinc-500 hover:text-white transition"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        )}
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-3 text-xs">
@@ -3091,6 +3662,55 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 className="accent-[#6c5ce7]"
               />
             </label>
+
+            <div className="rounded-xl bg-[#1b1b2e] border border-[#2c2c48] p-2.5 space-y-1.5">
+              <label className="flex items-center justify-between cursor-pointer">
+                <span className="flex items-center gap-1.5 text-zinc-200">
+                  <AudioWaveform className="w-3.5 h-3.5 text-sky-400" />
+                  Denoise Audio
+                </span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(project.audio_denoise)}
+                  onChange={(e) =>
+                    onChangeAudioDenoise?.(
+                      e.target.checked,
+                      project.audio_denoise_strength ?? 0.65
+                    )
+                  }
+                  className="accent-[#6c5ce7]"
+                />
+              </label>
+              {project.audio_denoise && (
+                <input
+                  type="range"
+                  min={0.1}
+                  max={1.0}
+                  step={0.05}
+                  value={project.audio_denoise_strength ?? 0.65}
+                  onChange={(e) =>
+                    onChangeAudioDenoise?.(true, Number(e.target.value))
+                  }
+                  className="w-full accent-sky-400 h-1"
+                />
+              )}
+            </div>
+
+            <div className="rounded-xl bg-[#1b1b2e] border border-[#2c2c48] p-2.5 space-y-1.5">
+              <button
+                type="button"
+                onClick={handleRunBeatsSync}
+                className="w-full py-1.5 px-2.5 rounded-lg bg-[#6c5ce7]/25 hover:bg-[#6c5ce7]/40 border border-[#6c5ce7]/50 text-[11px] font-semibold text-white flex items-center justify-center gap-1.5 transition"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-[#a29bfe]" />
+                BeatsClips: Sync Slides to Beats
+              </button>
+              {beatsStatus && (
+                <div className="text-[10px] text-emerald-300 font-mono">
+                  {beatsStatus}
+                </div>
+              )}
+            </div>
           </div>
         )}
 

@@ -4,7 +4,7 @@ export interface LocalMusicPreset {
   genre: string;
   bpm: number;
   duration: number;
-  pixabayQuery: string;
+  stockQuery: string;
   notesHz: number[];
 }
 
@@ -15,7 +15,7 @@ export const LOCAL_MUSIC_PRESETS: LocalMusicPreset[] = [
     genre: "2 Min Loop • Chill",
     bpm: 84,
     duration: 120,
-    pixabayQuery: "lofi chill study beat 2 minutes",
+    stockQuery: "lofi chill study beat 2 minutes",
     notesHz: [261.63, 329.63, 392.0, 493.88, 349.23, 440.0],
   },
   {
@@ -24,7 +24,7 @@ export const LOCAL_MUSIC_PRESETS: LocalMusicPreset[] = [
     genre: "2 Min Loop • Documentary",
     bpm: 74,
     duration: 120,
-    pixabayQuery: "cinematic ambient 2 minutes",
+    stockQuery: "cinematic ambient 2 minutes",
     notesHz: [220.0, 261.63, 329.63, 392.0, 440.0],
   },
   {
@@ -33,7 +33,7 @@ export const LOCAL_MUSIC_PRESETS: LocalMusicPreset[] = [
     genre: "Lo-Fi / Ambient",
     bpm: 84,
     duration: 12,
-    pixabayQuery: "lofi chill study beat",
+    stockQuery: "lofi chill study beat",
     notesHz: [261.63, 329.63, 392.0, 493.88],
   },
   {
@@ -42,7 +42,7 @@ export const LOCAL_MUSIC_PRESETS: LocalMusicPreset[] = [
     genre: "Corporate / Tech",
     bpm: 118,
     duration: 12,
-    pixabayQuery: "upbeat tech corporate",
+    stockQuery: "upbeat tech corporate",
     notesHz: [293.66, 369.99, 440.0, 587.33],
   },
   {
@@ -51,7 +51,7 @@ export const LOCAL_MUSIC_PRESETS: LocalMusicPreset[] = [
     genre: "Documentary / Film",
     bpm: 72,
     duration: 12,
-    pixabayQuery: "cinematic ambient documentary",
+    stockQuery: "cinematic ambient documentary",
     notesHz: [220.0, 261.63, 329.63, 440.0],
   },
   {
@@ -60,7 +60,7 @@ export const LOCAL_MUSIC_PRESETS: LocalMusicPreset[] = [
     genre: "Folk / Storytelling",
     bpm: 96,
     duration: 12,
-    pixabayQuery: "indian acoustic folk flute",
+    stockQuery: "indian acoustic folk flute",
     notesHz: [246.94, 311.13, 369.99, 493.88],
   },
   {
@@ -69,7 +69,7 @@ export const LOCAL_MUSIC_PRESETS: LocalMusicPreset[] = [
     genre: "Action / Promo",
     bpm: 128,
     duration: 12,
-    pixabayQuery: "epic cinematic trailer",
+    stockQuery: "epic cinematic trailer",
     notesHz: [146.83, 220.0, 293.66, 349.23],
   },
   {
@@ -78,7 +78,7 @@ export const LOCAL_MUSIC_PRESETS: LocalMusicPreset[] = [
     genre: "Lifestyle / Tutorial",
     bpm: 92,
     duration: 12,
-    pixabayQuery: "soft piano vlog",
+    stockQuery: "soft piano vlog",
     notesHz: [261.63, 349.23, 440.0, 523.25],
   },
 ];

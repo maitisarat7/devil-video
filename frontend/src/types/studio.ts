@@ -67,6 +67,8 @@ export interface MusicTrackItem {
   start: number;
   duration: number;
   volume: number;
+  bpm?: number;
+  beat_markers?: number[];
 }
 
 export type ElementShapeType =
@@ -134,6 +136,15 @@ export interface OverlayItem {
   is_background?: boolean;
   fit_mode?: "contain" | "cover";
   keyframes?: OverlayKeyframe[];
+  brightness?: number;
+  contrast?: number;
+  saturation?: number;
+  blur?: number;
+  grayscale?: boolean;
+  flip_h?: boolean;
+  flip_v?: boolean;
+  border_radius?: number;
+  crop?: { top: number; right: number; bottom: number; left: number };
   start: number;
   end: number;
   group_id?: string | null;
@@ -167,7 +178,7 @@ export interface DrawStrokeItem {
 export interface WatermarkRemovalRegion {
   id: string;
   enabled: boolean;
-  mode: "delogo" | "blur" | "fill";
+  mode: "delogo" | "blur" | "mosaic" | "fill";
   x: number;
   y: number;
   width: number;
@@ -206,6 +217,31 @@ export interface VideoClipItem {
   bg_color?: string;
   transition?: string;
   transition_duration?: number;
+  story_note?: string;
+  crop?: { top: number; right: number; bottom: number; left: number };
+}
+
+export interface VideoColorFilter {
+  brightness?: number;
+  contrast?: number;
+  saturation?: number;
+  hue?: number;
+  sepia?: number;
+  blur?: number;
+}
+
+export interface UserLayoutPreferences {
+  studioPreset: "standard" | "canvas_focus" | "mirrored" | "timeline_focus";
+  sidebarSide: "left" | "right";
+  timelineSize: "compact" | "standard" | "expanded";
+  showPropertiesByDefault: boolean;
+  dashboardView: "sidebar" | "grid";
+  dashboardOrder: Array<
+    "editor" | "projects" | "media" | "history" | "account"
+  >;
+  hiddenDashboardSections: Array<
+    "editor" | "projects" | "media" | "history" | "account"
+  >;
 }
 
 export interface VideoMetadata {
@@ -239,6 +275,9 @@ export interface Project {
   trim_start: number;
   trim_end: number;
   normalize_audio: boolean;
+  audio_denoise?: boolean;
+  audio_denoise_strength?: number;
+  video_filter?: VideoColorFilter;
   language: CaptionLanguage;
   metadata: VideoMetadata;
   subtitle_style: SubtitleStyle;

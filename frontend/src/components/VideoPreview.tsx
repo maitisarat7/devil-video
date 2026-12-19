@@ -39,6 +39,7 @@ import type {
   Project,
   ShapeElementItem,
   SubtitleStyle,
+  VideoClipItem,
   WatermarkRemovalRegion,
 } from "../types/studio";
 import { formatTimecode, hexToRgba } from "../utils/time";
@@ -79,6 +80,7 @@ interface VideoPreviewProps {
   onSeek: (time: number) => void;
   onDetectedDuration?: (duration: number, width: number, height: number) => void;
   onChangeStyle: (style: SubtitleStyle) => void;
+  onChangeClips?: (clips: VideoClipItem[]) => void;
   onChangeCaptions: (captions: CaptionSegment[]) => void;
   onChangeCanvasTransform: (transform: CanvasTransform) => void;
   onChangeCanvasSize?: (width: number, height: number) => void;
@@ -92,6 +94,9 @@ interface VideoPreviewProps {
 
 type DragTarget =
   | { kind: "pan"; startX: number; startY: number; origX: number; origY: number }
+  | { kind: "video-zoom"; startX: number; startY: number; origZoom: number }
+  | { kind: "video-crop"; clipId: string; edge: "top" | "right" | "bottom" | "left"; startX: number; startY: number; origVal: number }
+  | { kind: "overlay-crop"; id: string; edge: "top" | "right" | "bottom" | "left"; startX: number; startY: number; origVal: number }
   | {
       kind: "multi-move";
       startX: number;
@@ -230,10 +235,11 @@ const CornerHandles: React.FC<{
   label?: string;
   onCornerDown: (e: React.PointerEvent) => void;
   onRotateDown?: (e: React.PointerEvent) => void;
-}> = ({ label, onCornerDown, onRotateDown }) => (
+  onCropEdgeDown?: (edge: "top" | "right" | "bottom" | "left", e: React.PointerEvent) => void;
+}> = ({ label, onCornerDown, onRotateDown, onCropEdgeDown }) => (
   <>
     {label && (
-      <span className="pointer-events-none absolute -top-6 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded bg-[#0075ff] text-[9px] font-mono text-white whitespace-nowrap shadow">
+      <span className="pointer-events-none absolute -top-6 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded bg-[#8B5CF6] text-[9px] font-mono text-white whitespace-nowrap shadow">
         {label}
       </span>
     )}
@@ -241,31 +247,61 @@ const CornerHandles: React.FC<{
       <div
         onPointerDown={onRotateDown}
         title="Drag to rotate angle (or hold Ctrl + drag)"
-        className="absolute -top-5 right-1 w-4 h-4 rounded-full bg-white border border-[#0075ff] text-[#0075ff] flex items-center justify-center cursor-grab shadow z-40"
+        className="absolute -top-5 right-1 w-4 h-4 rounded-full bg-white border border-[#8B5CF6] text-[#8B5CF6] flex items-center justify-center cursor-grab shadow z-40"
       >
         <RotateCw className="w-2.5 h-2.5" />
       </div>
     )}
+    {/* 4 White Circular Corner Handles */}
     <div
       onPointerDown={onCornerDown}
-      title="Drag corner to resize (or Ctrl + drag)"
-      className="absolute -top-1.5 -left-1.5 w-2.5 h-2.5 bg-[#60a5fa] border border-white rounded-full cursor-nwse-resize z-40 shadow"
+      title="Drag corner to resize"
+      className="absolute -top-1.5 -left-1.5 w-3 h-3 bg-white border-2 border-[#8B5CF6] rounded-full cursor-nwse-resize z-40 shadow"
     />
     <div
       onPointerDown={onCornerDown}
-      title="Drag corner to resize (or Ctrl + drag)"
-      className="absolute -top-1.5 -right-1.5 w-2.5 h-2.5 bg-[#60a5fa] border border-white rounded-full cursor-nesw-resize z-40 shadow"
+      title="Drag corner to resize"
+      className="absolute -top-1.5 -right-1.5 w-3 h-3 bg-white border-2 border-[#8B5CF6] rounded-full cursor-nesw-resize z-40 shadow"
     />
     <div
       onPointerDown={onCornerDown}
-      title="Drag corner to resize (or Ctrl + drag)"
-      className="absolute -bottom-1.5 -left-1.5 w-2.5 h-2.5 bg-[#60a5fa] border border-white rounded-full cursor-nesw-resize z-40 shadow"
+      title="Drag corner to resize"
+      className="absolute -bottom-1.5 -left-1.5 w-3 h-3 bg-white border-2 border-[#8B5CF6] rounded-full cursor-nesw-resize z-40 shadow"
     />
     <div
       onPointerDown={onCornerDown}
-      title="Drag corner to resize (or Ctrl + drag)"
-      className="absolute -bottom-1.5 -right-1.5 w-2.5 h-2.5 bg-[#60a5fa] border border-white rounded-full cursor-nwse-resize z-40 shadow"
+      title="Drag corner to resize"
+      className="absolute -bottom-1.5 -right-1.5 w-3 h-3 bg-white border-2 border-[#8B5CF6] rounded-full cursor-nwse-resize z-40 shadow"
     />
+    {/* 4 Edge Pill Handles for Crop & Focus */}
+    {onCropEdgeDown && (
+      <>
+        <div
+          data-testid="crop-handle-top"
+          onPointerDown={(e) => onCropEdgeDown("top", e)}
+          title="Drag down to crop top edge"
+          className="absolute -top-1 left-1/2 -translate-x-1/2 w-6 h-1.5 rounded-full bg-white border border-[#8B5CF6] cursor-ns-resize z-40 shadow"
+        />
+        <div
+          data-testid="crop-handle-bottom"
+          onPointerDown={(e) => onCropEdgeDown("bottom", e)}
+          title="Drag up to crop bottom edge"
+          className="absolute -bottom-1 left-1/2 -translate-x-1/2 w-6 h-1.5 rounded-full bg-white border border-[#8B5CF6] cursor-ns-resize z-40 shadow"
+        />
+        <div
+          data-testid="crop-handle-left"
+          onPointerDown={(e) => onCropEdgeDown("left", e)}
+          title="Drag right to crop left edge"
+          className="absolute top-1/2 -left-1 -translate-y-1/2 w-1.5 h-6 rounded-full bg-white border border-[#8B5CF6] cursor-ew-resize z-40 shadow"
+        />
+        <div
+          data-testid="crop-handle-right"
+          onPointerDown={(e) => onCropEdgeDown("right", e)}
+          title="Drag left to crop right edge"
+          className="absolute top-1/2 -right-1 -translate-y-1/2 w-1.5 h-6 rounded-full bg-[#8B5CF6] border border-white cursor-ew-resize z-40 shadow"
+        />
+      </>
+    )}
   </>
 );
 
@@ -296,6 +332,7 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
   onSeek,
   onDetectedDuration,
   onChangeStyle,
+  onChangeClips,
   onChangeCaptions,
   onChangeCanvasTransform,
   onChangeCanvasSize,
@@ -406,8 +443,12 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
   const clipLocalSec = activeClip
     ? getClipSourceTime(activeClip, clipTimelineSec)
     : currentTime;
+  const clipStillWithinWindow = activeClip
+    ? clipTimelineSec < Math.max(0.05, activeClip.duration) - 0.015
+    : true;
   const videoStillActive = Boolean(
     (videoSrc || activeClip?.sample_scene) &&
+      clipStillWithinWindow &&
       clipLocalSec < Math.max(0.05, effectiveSourceDur) - 0.04
   );
 
@@ -425,6 +466,18 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
       cvs.height
     );
   }, [videoSrc, activeClip?.sample_scene, videoStillActive, clipLocalSec]);
+
+  const safePlayVideo = (vid: HTMLVideoElement) => {
+    vid.play().catch((err: unknown) => {
+      const name = err instanceof Error ? err.name : "";
+      if (name === "NotAllowedError") {
+        vid.muted = true;
+        setMuted(true);
+        vid.play().catch(() => undefined);
+      }
+      // Do not flip isPlaying to false on buffering/cross-origin errors so timeline RAF fallback continues playing cleanly
+    });
+  };
 
   useEffect(() => {
     const justStarted = isPlaying && !prevIsPlayingVideoRef.current;
@@ -446,7 +499,7 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
         onTimeUpdate(startFloor);
       }
       if (videoStillActive) {
-        vid.play().catch(() => onPlayingChange(false));
+        safePlayVideo(vid);
       } else {
         vid.pause();
       }
@@ -457,7 +510,7 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
 
   useEffect(() => {
     const vid = videoRef.current;
-    if (!vid || !videoSrc) return;
+    if (!vid || !videoSrc || vid.readyState < 1) return;
     const clipId = activeClip?.id ?? null;
     const clipSwitched = prevClipIdRef.current !== clipId;
     prevClipIdRef.current = clipId;
@@ -479,6 +532,9 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
     ) {
       suppressSeekUpdateRef.current = true;
       vid.currentTime = Math.min(relTime, maxVid);
+      window.setTimeout(() => {
+        suppressSeekUpdateRef.current = false;
+      }, 150);
       if (isPlaying) {
         lastPlayEmitRef.current = currentTime;
       }
@@ -511,7 +567,7 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
   useEffect(() => {
     const justStarted = isPlaying && !prevIsPlayingRafRef.current;
     prevIsPlayingRafRef.current = isPlaying;
-    if ((videoSrc && videoStillActive) || !isPlaying) return;
+    if (!isPlaying) return;
     const endCeilInit = project.trim_end || project.metadata.duration || 5;
     const startFloorInit = trimStartRef.current;
     if (justStarted && (playheadRef.current >= endCeilInit - 0.05 || playheadRef.current < startFloorInit)) {
@@ -538,6 +594,14 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
     const tick = (now: number) => {
       const dt = Math.min(0.1, Math.max(0, (now - last) / 1000));
       last = now;
+      const v = videoRef.current;
+      const nativeVideoDriving = Boolean(
+        videoSrc && videoStillActive && v && !v.paused && v.readyState >= 2 && !v.error
+      );
+      if (nativeVideoDriving) {
+        rafId = requestAnimationFrame(tick);
+        return;
+      }
       const endCeil = project.trim_end || project.metadata.duration || 5;
       const startFloor = trimStartRef.current;
       let next = playheadRef.current + dt;
@@ -731,6 +795,78 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
         return;
       }
 
+      if (dragTarget.kind === "video-zoom") {
+        const dScale = ((e.clientX - dragTarget.startX) + (e.clientY - dragTarget.startY)) * 0.004;
+        const nextZoom = Math.max(0.5, Math.min(3.0, Number((dragTarget.origZoom + dScale).toFixed(2))));
+        onChangeCanvasTransform({
+          ...project.canvas_transform,
+          zoom: nextZoom,
+        });
+        return;
+      }
+
+      if (dragTarget.kind === "video-crop" && onChangeClips) {
+        const dx = ((e.clientX - dragTarget.startX) / rect.width) * 100;
+        const dy = ((e.clientY - dragTarget.startY) / rect.height) * 100;
+        const delta =
+          dragTarget.edge === "left"
+            ? dx
+            : dragTarget.edge === "right"
+            ? -dx
+            : dragTarget.edge === "top"
+            ? dy
+            : -dy;
+        const nextEdgeVal = Math.max(0, Math.min(45, Math.round(dragTarget.origVal + delta)));
+        onChangeClips(
+          project.clips.map((c) =>
+            c.id === dragTarget.clipId
+              ? {
+                  ...c,
+                  crop: {
+                    top: c.crop?.top ?? 0,
+                    right: c.crop?.right ?? 0,
+                    bottom: c.crop?.bottom ?? 0,
+                    left: c.crop?.left ?? 0,
+                    [dragTarget.edge]: nextEdgeVal,
+                  },
+                }
+              : c
+          )
+        );
+        return;
+      }
+
+      if (dragTarget.kind === "overlay-crop") {
+        const dx = ((e.clientX - dragTarget.startX) / rect.width) * 100;
+        const dy = ((e.clientY - dragTarget.startY) / rect.height) * 100;
+        const delta =
+          dragTarget.edge === "left"
+            ? dx
+            : dragTarget.edge === "right"
+            ? -dx
+            : dragTarget.edge === "top"
+            ? dy
+            : -dy;
+        const nextEdgeVal = Math.max(0, Math.min(45, Math.round(dragTarget.origVal + delta)));
+        onChangeOverlays(
+          project.overlays.map((ov) =>
+            ov.id === dragTarget.id
+              ? {
+                  ...ov,
+                  crop: {
+                    top: ov.crop?.top ?? 0,
+                    right: ov.crop?.right ?? 0,
+                    bottom: ov.crop?.bottom ?? 0,
+                    left: ov.crop?.left ?? 0,
+                    [dragTarget.edge]: nextEdgeVal,
+                  },
+                }
+              : ov
+          )
+        );
+        return;
+      }
+
       const dxPx = "startX" in dragTarget ? e.clientX - dragTarget.startX : 0;
       const dyPx = "startY" in dragTarget ? e.clientY - dragTarget.startY : 0;
       const dxPct = (dxPx / rect.width) * 100;
@@ -891,6 +1027,7 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
   }, [
     dragTarget,
     project.canvas_transform,
+    project.clips,
     project.subtitle_style,
     project.captions,
     project.elements,
@@ -898,6 +1035,7 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
     project.watermark_removals,
     project.brand_watermark,
     onChangeCanvasTransform,
+    onChangeClips,
     onChangeStyle,
     onChangeCaptions,
     onChangeElements,
@@ -950,6 +1088,74 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
   const animDurationMs = Math.round((style.animation_duration || 0.35) * 1000);
 
   const trimEnd = project.trim_end || project.metadata.duration || 5;
+
+  // High-frequency watcher while a real <video> clip is playing so cropped clip boundaries
+  // stop or transition to the next slide cleanly without overshooting into the full uncropped video
+  useEffect(() => {
+    if (!isPlaying || !videoSrc || !videoStillActive) return;
+    let rafId = 0;
+    const checkClipBounds = () => {
+      const v = videoRef.current;
+      if (v && !v.paused && !v.seeking && !suppressSeekUpdateRef.current) {
+        const clipStart = activeClip?.start ?? 0;
+        const clipEnd = activeClip ? activeClip.start + activeClip.duration : trimEnd;
+        const stopBoundary = Math.min(clipEnd, trimEnd);
+        const clipOffset = activeClip
+          ? getClipTimelineTime(activeClip, v.currentTime)
+          : v.currentTime;
+        const t = clipStart + clipOffset;
+        if (t >= stopBoundary - 0.015) {
+          if (clipEnd < trimEnd - 0.03) {
+            v.pause();
+            const nextT = Number((clipEnd + 0.005).toFixed(3));
+            playheadRef.current = nextT;
+            lastPlayEmitRef.current = nextT;
+            onTimeUpdate(nextT);
+            return;
+          }
+          const startFloor = project.trim_start || 0;
+          if (loopTrimRef.current) {
+            suppressSeekUpdateRef.current = true;
+            v.currentTime = activeClip
+              ? getClipSourceTime(activeClip, Math.max(0, startFloor - clipStart))
+              : Math.max(0, startFloor - clipStart);
+            window.setTimeout(() => {
+              suppressSeekUpdateRef.current = false;
+            }, 150);
+            playheadRef.current = startFloor;
+            lastPlayEmitRef.current = startFloor;
+            onTimeUpdate(startFloor);
+          } else {
+            v.pause();
+            suppressSeekUpdateRef.current = true;
+            v.currentTime = activeClip
+              ? getClipSourceTime(activeClip, Math.max(0, stopBoundary - clipStart))
+              : Math.max(0, stopBoundary - clipStart);
+            window.setTimeout(() => {
+              suppressSeekUpdateRef.current = false;
+            }, 150);
+            playheadRef.current = stopBoundary;
+            lastPlayEmitRef.current = stopBoundary;
+            onTimeUpdate(stopBoundary);
+            onPlayingChange(false);
+            return;
+          }
+        }
+      }
+      rafId = requestAnimationFrame(checkClipBounds);
+    };
+    rafId = requestAnimationFrame(checkClipBounds);
+    return () => cancelAnimationFrame(rafId);
+  }, [
+    isPlaying,
+    videoSrc,
+    videoStillActive,
+    activeClip,
+    trimEnd,
+    project.trim_start,
+    onTimeUpdate,
+    onPlayingChange,
+  ]);
   const txDuration = project.transition.duration || 0.6;
 
   const activeTx = useMemo(() => {
@@ -1136,10 +1342,10 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
       {/* Compact Direct Canvas Size Dropdown, Zero-Margin & Background Strip */}
       <div
         data-testid="canvas-aspect-bar"
-        className="h-9 shrink-0 px-2.5 bg-[#12121e] border-b border-white/[0.06] flex items-center justify-between gap-2 text-[10px] overflow-x-auto"
+        className="min-h-9 shrink-0 px-2 sm:px-2.5 py-1 bg-[#12121e] border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 text-[10px]"
       >
-        <div className="flex items-center gap-1.5 shrink-0">
-          <span className="text-zinc-500 font-semibold uppercase tracking-wider hidden sm:inline">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className="text-zinc-500 font-semibold uppercase tracking-wider hidden md:inline">
             Canvas Size
           </span>
           <select
@@ -1162,7 +1368,7 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
                 onChangeCanvasSize?.(chosen.width, chosen.height);
               }
             }}
-            className="bg-[#1b1b2e] border border-[#2c2c48] hover:border-[#6c5ce7] focus:border-[#6c5ce7] rounded-md px-2 py-1 text-[11px] font-medium text-white outline-none cursor-pointer"
+            className="max-w-[165px] sm:max-w-[220px] lg:max-w-none bg-[#1b1b2e] border border-[#2c2c48] hover:border-[#6c5ce7] focus:border-[#6c5ce7] rounded-md px-2 py-1 text-[11px] font-medium text-white outline-none cursor-pointer truncate"
           >
             {CANVAS_SIZE_PRESETS.map((preset) => (
               <option key={preset.id} value={preset.id}>
@@ -1317,10 +1523,10 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
           }}
           onPointerDown={(e) => {
             setCaptionSelectedOnCanvas(false);
-            if (!e.shiftKey && !e.ctrlKey) {
-              onSelectItem(null, false);
-            }
             if (isDrawMode) {
+              if (!e.shiftKey && !e.ctrlKey) {
+                onSelectItem(null, false);
+              }
               const [x, y] = toStagePct(e.clientX, e.clientY);
               setActiveStroke({
                 id: `draw-${Date.now()}`,
@@ -1333,6 +1539,20 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
                 end: trimEnd,
               });
               return;
+            }
+            if (hasMainClip && activeClip && !e.shiftKey && !e.ctrlKey) {
+              onSelectItem({ kind: "video", id: activeClip.id }, false);
+              setDragTarget({
+                kind: "pan",
+                startX: e.clientX,
+                startY: e.clientY,
+                origX: project.canvas_transform.pan_x,
+                origY: project.canvas_transform.pan_y,
+              });
+              return;
+            }
+            if (!e.shiftKey && !e.ctrlKey) {
+              onSelectItem(null, false);
             }
             if (toolMode === "hand" || zoom > 1.02) {
               setDragTarget({
@@ -1398,6 +1618,29 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
               vfx && vfxPreset?.cssFilter && (isContinuousFilter || inWindow)
                 ? vfxPreset.cssFilter
                 : undefined;
+            const vf = project.video_filter;
+            const colorFilterParts = [
+              vf?.brightness !== undefined && vf.brightness !== 100
+                ? `brightness(${vf.brightness}%)`
+                : "",
+              vf?.contrast !== undefined && vf.contrast !== 100
+                ? `contrast(${vf.contrast}%)`
+                : "",
+              vf?.saturation !== undefined && vf.saturation !== 100
+                ? `saturate(${vf.saturation}%)`
+                : "",
+              vf?.hue !== undefined && vf.hue !== 0
+                ? `hue-rotate(${vf.hue}deg)`
+                : "",
+            ].filter(Boolean);
+            const combinedFilter = [activeFxFilter, ...colorFilterParts]
+              .filter(Boolean)
+              .join(" ") || undefined;
+            const clipCrop = activeClip?.crop;
+            const clipPathStr =
+              clipCrop && (clipCrop.top || clipCrop.right || clipCrop.bottom || clipCrop.left)
+                ? `inset(${clipCrop.top}% ${clipCrop.right}% ${clipCrop.bottom}% ${clipCrop.left}%)`
+                : undefined;
 
             return (
           <div
@@ -1410,7 +1653,8 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
                 ? `${Math.round((vfx.duration || 1) * 1000)}ms`
                 : undefined,
               opacity: vfx ? vfx.opacity : 1,
-              filter: activeFxFilter,
+              filter: combinedFilter,
+              clipPath: clipPathStr,
               transform: `scale(${zoom}) translate(${project.canvas_transform.pan_x}%, ${project.canvas_transform.pan_y}%)`,
               transformOrigin: "center center",
             }}
@@ -1418,16 +1662,17 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
           >
             {!hasMainClip ? (
               bgOverlays.length === 0 ? (
-                <div className="w-full h-full flex flex-col items-center justify-center bg-[#0b0d12] p-6 text-center">
-                  <div className="px-2.5 py-0.5 rounded-full bg-white/5 border border-white/10 text-[10px] font-mono text-sky-300 mb-2">
-                    {project.metadata.width} × {project.metadata.height}
+                <div className="w-full h-full flex flex-col items-center justify-center bg-[#101114] p-6 text-center space-y-3">
+                  <div className="px-2.5 py-0.5 rounded-full bg-[#8B5CF6]/20 border border-[#8B5CF6]/40 text-[10px] font-mono text-[#c4b5fd]">
+                    Canvas: {project.metadata.width} × {project.metadata.height}
                   </div>
-                  <div className="text-sm font-semibold text-zinc-200">
-                    Blank Timeline Ready
+                  <div className="text-sm font-semibold text-white">
+                    Let&apos;s Make a Video in 3 Easy Steps!
                   </div>
-                  <p className="text-xs text-zinc-500 mt-1 max-w-xs">
-                    Upload a video from the top bar or click{" "}
-                    <strong className="text-zinc-300">+5s Slide</strong> on the timeline to start building.
+                  <p className="text-xs text-zinc-400 max-w-sm leading-relaxed">
+                    1. Pick a <strong className="text-white">Video or Free Clip</strong> on the left &rarr;{" "}
+                    2. Add <strong className="text-white">Text or Music</strong> &rarr;{" "}
+                    3. Click <strong className="text-[#06B6D4]">Download</strong>!
                   </p>
                 </div>
               ) : null
@@ -1455,14 +1700,30 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
                         v.videoHeight || 1080
                       );
                     }
+                    const clipStart = activeClip?.start ?? 0;
+                    const desiredSrcTime = activeClip
+                      ? getClipSourceTime(activeClip, Math.max(0, currentTime - clipStart))
+                      : Math.max(0, currentTime);
+                    if (
+                      Number.isFinite(v.duration) &&
+                      Math.abs(v.currentTime - desiredSrcTime) > 0.04
+                    ) {
+                      suppressSeekUpdateRef.current = true;
+                      v.currentTime = Math.min(desiredSrcTime, Math.max(0, v.duration - 0.02));
+                      window.setTimeout(() => {
+                        suppressSeekUpdateRef.current = false;
+                      }, 150);
+                    } else {
+                      suppressSeekUpdateRef.current = false;
+                    }
                     if (isPlaying && v.paused && videoStillActive) {
-                      v.play().catch(() => onPlayingChange(false));
+                      safePlayVideo(v);
                     }
                   }}
                   onCanPlay={(e) => {
                     const v = e.currentTarget;
                     if (isPlaying && v.paused && videoStillActive) {
-                      v.play().catch(() => onPlayingChange(false));
+                      safePlayVideo(v);
                     }
                   }}
                   onSeeked={() => {
@@ -1473,25 +1734,45 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
                     if (!isPlaying || v.seeking || suppressSeekUpdateRef.current || !videoStillActive)
                       return;
                     const clipStart = activeClip?.start ?? 0;
+                    const clipEnd = activeClip ? activeClip.start + activeClip.duration : trimEnd;
+                    const stopBoundary = Math.min(clipEnd, trimEnd);
                     const clipOffset = activeClip
                       ? getClipTimelineTime(activeClip, v.currentTime)
                       : v.currentTime;
                     const t = clipStart + clipOffset;
-                    if (trimEnd > project.trim_start && t >= trimEnd - 0.02) {
+                    if (stopBoundary > project.trim_start && t >= stopBoundary - 0.02) {
+                      if (clipEnd < trimEnd - 0.03) {
+                        v.pause();
+                        const nextT = Number((clipEnd + 0.005).toFixed(3));
+                        playheadRef.current = nextT;
+                        lastPlayEmitRef.current = nextT;
+                        onTimeUpdate(nextT);
+                        return;
+                      }
                       const startFloor = project.trim_start || 0;
                       if (loopTrim) {
                         suppressSeekUpdateRef.current = true;
                         v.currentTime = activeClip
                           ? getClipSourceTime(activeClip, Math.max(0, startFloor - clipStart))
                           : Math.max(0, startFloor - clipStart);
+                        window.setTimeout(() => {
+                          suppressSeekUpdateRef.current = false;
+                        }, 150);
                         playheadRef.current = startFloor;
                         lastPlayEmitRef.current = startFloor;
                         onTimeUpdate(startFloor);
                       } else {
                         v.pause();
-                        playheadRef.current = trimEnd;
-                        lastPlayEmitRef.current = trimEnd;
-                        onTimeUpdate(trimEnd);
+                        suppressSeekUpdateRef.current = true;
+                        v.currentTime = activeClip
+                          ? getClipSourceTime(activeClip, Math.max(0, stopBoundary - clipStart))
+                          : Math.max(0, stopBoundary - clipStart);
+                        window.setTimeout(() => {
+                          suppressSeekUpdateRef.current = false;
+                        }, 150);
+                        playheadRef.current = stopBoundary;
+                        lastPlayEmitRef.current = stopBoundary;
+                        onTimeUpdate(stopBoundary);
                         onPlayingChange(false);
                       }
                       return;
@@ -1602,6 +1883,65 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
               </div>
             ) : null}
 
+            {/* Purple Selection + Focus + Edge Crop Box when Main Video/Slide is Selected */}
+            {selectedItem?.kind === "video" && hasMainClip && activeClip && !isPlaying && (
+              <div
+                data-testid="video-focus-box"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  setDragTarget({
+                    kind: "pan",
+                    startX: e.clientX,
+                    startY: e.clientY,
+                    origX: project.canvas_transform.pan_x,
+                    origY: project.canvas_transform.pan_y,
+                  });
+                }}
+                onDoubleClick={() => {
+                  onChangeCanvasTransform({ zoom: 1, pan_x: 0, pan_y: 0 });
+                  onChangeClips?.(
+                    project.clips.map((c) =>
+                      c.id === activeClip.id
+                        ? { ...c, crop: { top: 0, right: 0, bottom: 0, left: 0 } }
+                        : c
+                    )
+                  );
+                }}
+                style={{
+                  top: `${activeClip.crop?.top ?? 0}%`,
+                  right: `${activeClip.crop?.right ?? 0}%`,
+                  bottom: `${activeClip.crop?.bottom ?? 0}%`,
+                  left: `${activeClip.crop?.left ?? 0}%`,
+                }}
+                title="Drag inside to focus any position • Drag corners to zoom • Drag edge pills to crop • Double-click to reset"
+                className="absolute border-2 border-[#8B5CF6] z-30 cursor-move"
+              >
+                <CornerHandles
+                  label={`Focus ${Math.round(zoom * 100)}% • X${Math.round(project.canvas_transform.pan_x)} Y${Math.round(project.canvas_transform.pan_y)}`}
+                  onCornerDown={(e) => {
+                    e.stopPropagation();
+                    setDragTarget({
+                      kind: "video-zoom",
+                      startX: e.clientX,
+                      startY: e.clientY,
+                      origZoom: zoom,
+                    });
+                  }}
+                  onCropEdgeDown={(edge, e) => {
+                    e.stopPropagation();
+                    setDragTarget({
+                      kind: "video-crop",
+                      clipId: activeClip.id,
+                      edge,
+                      startX: e.clientX,
+                      startY: e.clientY,
+                      origVal: activeClip.crop?.[edge] ?? 0,
+                    });
+                  }}
+                />
+              </div>
+            )}
+
             {/* Watermark Removal Cut Boxes locked to video coordinates */}
             {project.watermark_removals
               .filter((wm) => wm.enabled)
@@ -1641,9 +1981,21 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
                       width: `${wm.width}%`,
                       height: `${wm.height}%`,
                       backdropFilter:
-                        wm.mode === "fill" ? undefined : `blur(${wm.blur_strength}px)`,
+                        wm.mode === "fill"
+                          ? undefined
+                          : wm.mode === "mosaic"
+                          ? `blur(${Math.max(4, Math.round(wm.blur_strength * 0.6))}px) contrast(1.15)`
+                          : `blur(${wm.blur_strength}px)`,
                       WebkitBackdropFilter:
-                        wm.mode === "fill" ? undefined : `blur(${wm.blur_strength}px)`,
+                        wm.mode === "fill"
+                          ? undefined
+                          : wm.mode === "mosaic"
+                          ? `blur(${Math.max(4, Math.round(wm.blur_strength * 0.6))}px) contrast(1.15)`
+                          : `blur(${wm.blur_strength}px)`,
+                      backgroundImage:
+                        wm.mode === "mosaic"
+                          ? "repeating-linear-gradient(0deg, rgba(255,255,255,0.12) 0 6px, rgba(0,0,0,0.18) 6px 12px), repeating-linear-gradient(90deg, rgba(255,255,255,0.12) 0 6px, rgba(0,0,0,0.18) 6px 12px)"
+                          : undefined,
                       backgroundColor:
                         wm.mode === "fill"
                           ? "rgba(0,0,0,0.9)"
@@ -1729,10 +2081,38 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
 
             const renderPresetVisual = () => {
               if (ov.kind === "image" && (ov.localUrl || ov.filename)) {
+                const imgFilters = [
+                  ov.brightness !== undefined && ov.brightness !== 100
+                    ? `brightness(${ov.brightness}%)`
+                    : "",
+                  ov.contrast !== undefined && ov.contrast !== 100
+                    ? `contrast(${ov.contrast}%)`
+                    : "",
+                  ov.saturation !== undefined && ov.saturation !== 100
+                    ? `saturate(${ov.saturation}%)`
+                    : "",
+                  ov.blur ? `blur(${ov.blur}px)` : "",
+                  ov.grayscale ? "grayscale(1)" : "",
+                ]
+                  .filter(Boolean)
+                  .join(" ");
+                const imgCrop =
+                  ov.crop && (ov.crop.top || ov.crop.right || ov.crop.bottom || ov.crop.left)
+                    ? `inset(${ov.crop.top}% ${ov.crop.right}% ${ov.crop.bottom}% ${ov.crop.left}%)`
+                    : undefined;
                 return (
                   <img
                     src={ov.localUrl || `/api/media/uploads/${encodeURIComponent(ov.filename)}`}
                     alt={ov.label}
+                    style={{
+                      filter: imgFilters || undefined,
+                      transform:
+                        ov.flip_h || ov.flip_v
+                          ? `scale(${ov.flip_h ? -1 : 1}, ${ov.flip_v ? -1 : 1})`
+                          : undefined,
+                      borderRadius: ov.border_radius ? `${ov.border_radius}px` : undefined,
+                      clipPath: imgCrop,
+                    }}
                     className="w-full h-auto object-contain rounded shadow-lg pointer-events-none select-none block"
                   />
                 );
@@ -2087,7 +2467,9 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
                 } ${
                   isSel
                     ? ov.group_id
-                      ? "border border-dashed border-violet-400 rounded"
+                      ? "border-2 border-[#8B5CF6]"
+                      : ov.kind === "image"
+                      ? "border-2 border-[#8B5CF6]"
                       : "border border-dashed border-[#60a5fa] rounded"
                     : "hover:border hover:border-white/30 rounded"
                 }`}
@@ -2107,6 +2489,21 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
                         origRot: rot,
                       });
                     }}
+                    onCropEdgeDown={
+                      ov.kind === "image"
+                        ? (edge, e) => {
+                            e.stopPropagation();
+                            setDragTarget({
+                              kind: "overlay-crop",
+                              id: ov.id,
+                              edge,
+                              startX: e.clientX,
+                              startY: e.clientY,
+                              origVal: ov.crop?.[edge] ?? 0,
+                            });
+                          }
+                        : undefined
+                    }
                     onRotateDown={(e) => {
                       e.stopPropagation();
                       setDragTarget({
@@ -2726,7 +3123,7 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
       )}
 
       {/* Purple Scrubber + Transport Bar matching Screenshot 1 & 2 */}
-      <div className="shrink-0 px-5 pb-2 space-y-1.5">
+      <div className="shrink-0 px-2.5 sm:px-5 pb-2 space-y-1.5">
         <div
           onClick={(e) => {
             const rect = e.currentTarget.getBoundingClientRect();
@@ -2751,8 +3148,8 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
           </div>
         </div>
 
-        <div className="h-8 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 font-mono text-[11px] tabular-nums">
+        <div className="h-8 flex items-center justify-between gap-1.5 sm:gap-2">
+          <div className="flex items-center gap-1 sm:gap-2 font-mono text-[10px] sm:text-[11px] tabular-nums shrink-0">
             <span className="text-[#60a5fa] font-semibold">
               {formatTimecode(currentTime)}
             </span>
@@ -2762,7 +3159,7 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
             </span>
           </div>
 
-          <div className="flex items-center gap-3.5">
+          <div className="flex items-center gap-2 sm:gap-3.5">
             <button
               type="button"
               onClick={() => onSeek(project.trim_start || 0)}
@@ -2775,13 +3172,19 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
               type="button"
               data-testid="transport-play-btn"
               onClick={handleTogglePlay}
-              className="w-7 h-7 rounded-full hover:bg-white/10 text-white flex items-center justify-center transition"
-              title="Play / Pause (Space)"
+              className="px-3 py-1 rounded-full bg-[#8B5CF6] hover:bg-[#7c4dff] text-white text-[11px] font-semibold flex items-center justify-center gap-1 shadow transition"
+              title="Play / Pause Video (Space)"
             >
               {isPlaying ? (
-                <Pause className="w-4 h-4 fill-current" />
+                <>
+                  <Pause className="w-3.5 h-3.5 fill-current" />
+                  <span>Pause</span>
+                </>
               ) : (
-                <Play className="w-4 h-4 fill-current ml-0.5" />
+                <>
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                  <span>Play</span>
+                </>
               )}
             </button>
             <button

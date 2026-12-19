@@ -9,9 +9,16 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-# Resolve project root: .../devil-video
-BACKEND_DIR = Path(__file__).resolve().parent.parent
-ROOT_DIR = BACKEND_DIR.parent
+# Resolve project root: .../devil-video (or executable directory when frozen as .exe)
+IS_FROZEN = getattr(sys, "frozen", False)
+if IS_FROZEN:
+    BACKEND_DIR = Path(sys.executable).resolve().parent
+    ROOT_DIR = BACKEND_DIR
+    BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", BACKEND_DIR))
+else:
+    BACKEND_DIR = Path(__file__).resolve().parent.parent
+    ROOT_DIR = BACKEND_DIR.parent
+    BUNDLE_DIR = ROOT_DIR
 
 try:
     from dotenv import load_dotenv

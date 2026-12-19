@@ -267,6 +267,12 @@ def api_patch_project(
         project.trim_end = patch.trim_end
     if patch.normalize_audio is not None:
         project.normalize_audio = patch.normalize_audio
+    if patch.audio_denoise is not None:
+        project.audio_denoise = patch.audio_denoise
+    if patch.audio_denoise_strength is not None:
+        project.audio_denoise_strength = patch.audio_denoise_strength
+    if patch.video_filter is not None:
+        project.video_filter = patch.video_filter
     if patch.language is not None:
         project.language = patch.language
     if patch.subtitle_style is not None:

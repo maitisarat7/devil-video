@@ -71,6 +71,8 @@ class MusicTrackItem(BaseModel):
     start: float = Field(default=0.0, ge=0.0)
     duration: float = Field(default=10.0, ge=0.1)
     volume: float = Field(default=0.45, ge=0.0, le=1.5)
+    bpm: Optional[float] = None
+    beat_markers: Optional[list[float]] = None
 
 
 class ShapeElementItem(BaseModel):
@@ -108,6 +110,22 @@ class SpeedCurvePoint(BaseModel):
     speed: float = Field(ge=0.25, le=4.0)
 
 
+class CropInsets(BaseModel):
+    top: float = Field(default=0.0, ge=0.0, le=45.0)
+    right: float = Field(default=0.0, ge=0.0, le=45.0)
+    bottom: float = Field(default=0.0, ge=0.0, le=45.0)
+    left: float = Field(default=0.0, ge=0.0, le=45.0)
+
+
+class VideoColorFilter(BaseModel):
+    brightness: Optional[float] = Field(default=100.0, ge=20.0, le=250.0)
+    contrast: Optional[float] = Field(default=100.0, ge=20.0, le=250.0)
+    saturation: Optional[float] = Field(default=100.0, ge=0.0, le=250.0)
+    hue: Optional[float] = Field(default=0.0, ge=-180.0, le=180.0)
+    sepia: Optional[float] = Field(default=0.0, ge=0.0, le=100.0)
+    blur: Optional[float] = Field(default=0.0, ge=0.0, le=30.0)
+
+
 class OverlayItem(BaseModel):
     id: str
     kind: Literal["badge", "image", "video", "vignette"] = "badge"
@@ -134,6 +152,15 @@ class OverlayItem(BaseModel):
     is_background: Optional[bool] = None
     fit_mode: Optional[Literal["contain", "cover"]] = None
     keyframes: list[OverlayKeyframe] = Field(default_factory=list)
+    brightness: Optional[float] = None
+    contrast: Optional[float] = None
+    saturation: Optional[float] = None
+    blur: Optional[float] = None
+    grayscale: Optional[bool] = None
+    flip_h: Optional[bool] = None
+    flip_v: Optional[bool] = None
+    border_radius: Optional[float] = None
+    crop: Optional[CropInsets] = None
     start: float = Field(default=0.0, ge=0.0)
     end: float = Field(default=12.0, ge=0.1)
     group_id: Optional[str] = None
@@ -153,7 +180,7 @@ class DrawStrokeItem(BaseModel):
 class WatermarkRemovalRegion(BaseModel):
     id: str
     enabled: bool = True
-    mode: Literal["delogo", "blur", "fill"] = "delogo"
+    mode: Literal["delogo", "blur", "mosaic", "fill"] = "delogo"
     x: float = Field(default=78.0, ge=0.0, le=98.0)
     y: float = Field(default=80.0, ge=0.0, le=98.0)
     width: float = Field(default=18.0, ge=2.0, le=80.0)
@@ -190,6 +217,8 @@ class VideoClipItem(BaseModel):
     bg_color: str = "#161b26"
     transition: str = "none"
     transition_duration: float = Field(default=0.6, ge=0.2, le=3.0)
+    story_note: Optional[str] = None
+    crop: Optional[CropInsets] = None
 
 
 class VideoMetadata(BaseModel):
@@ -220,6 +249,9 @@ class Project(BaseModel):
     trim_start: float = Field(default=0.0, ge=0.0)
     trim_end: float = Field(default=0.0, ge=0.0)
     normalize_audio: bool = True
+    audio_denoise: Optional[bool] = False
+    audio_denoise_strength: Optional[float] = Field(default=0.65, ge=0.0, le=1.0)
+    video_filter: Optional[VideoColorFilter] = None
     language: Literal["auto", "bn", "en"] = "auto"
     metadata: VideoMetadata = Field(default_factory=VideoMetadata)
     subtitle_style: SubtitleStyle = Field(default_factory=SubtitleStyle)
@@ -255,6 +287,9 @@ class ProjectPatch(BaseModel):
     trim_start: Optional[float] = Field(default=None, ge=0.0)
     trim_end: Optional[float] = Field(default=None, ge=0.0)
     normalize_audio: Optional[bool] = None
+    audio_denoise: Optional[bool] = None
+    audio_denoise_strength: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    video_filter: Optional[VideoColorFilter] = None
     language: Optional[Literal["auto", "bn", "en"]] = None
     subtitle_style: Optional[SubtitleStyle] = None
     transition: Optional[TransitionConfig] = None
