@@ -32,6 +32,7 @@ export const StockVideosSidebar: React.FC<StockVideosSidebarProps> = ({ onAddVid
   const [videos, setVideos] = useState<StockVideoItem[]>([]);
   const [totalHits, setTotalHits] = useState(0);
   const [previewId, setPreviewId] = useState<number | null>(null);
+  const [hoverId, setHoverId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
@@ -152,16 +153,24 @@ export const StockVideosSidebar: React.FC<StockVideosSidebarProps> = ({ onAddVid
                 data-testid={`stock-video-${video.id}`}
                 className="overflow-hidden rounded-xl border border-[#2c2c48] bg-[#171726]"
               >
-                <div className="relative aspect-video bg-[#0f1019]">
-                  {isPreviewing ? (
+                <div
+                  onMouseEnter={() => setHoverId(video.id)}
+                  onMouseLeave={() => setHoverId((cur) => (cur === video.id ? null : cur))}
+                  className="relative aspect-video bg-[#0f1019]"
+                >
+                  {isPreviewing || hoverId === video.id ? (
                     <video
-                      key={video.video_url}
+                      key={`${video.video_url}-${isPreviewing ? "full" : "hover"}`}
                       src={video.video_url}
                       poster={video.thumbnail_url || undefined}
-                      controls
+                      controls={isPreviewing}
                       autoPlay
+                      loop={!isPreviewing}
                       muted
                       playsInline
+                      onLoadedMetadata={(e) => {
+                        if (!isPreviewing) e.currentTarget.playbackRate = 3.5;
+                      }}
                       className="h-full w-full object-contain"
                       onError={() => setError("This Pixabay preview could not be played. Try another clip.")}
                     />

@@ -83,13 +83,15 @@ export function getClipSourceTime(clip: VideoClipItem, localTime: number) {
     if (segmentEnd >= position) break;
   }
 
-  return duration * speedArea;
+  const offset = Math.max(0, clip.source_offset || 0);
+  return offset + duration * speedArea;
 }
 
 export function getClipTimelineTime(clip: VideoClipItem, sourceTime: number) {
   let low = 0;
   let high = Math.max(clip.duration, 0);
-  const target = Math.max(0, sourceTime);
+  const offset = Math.max(0, clip.source_offset || 0);
+  const target = Math.max(0, sourceTime - offset);
   for (let iteration = 0; iteration < 32; iteration += 1) {
     const middle = (low + high) / 2;
     if (getClipSourceTime(clip, middle) < target) low = middle;

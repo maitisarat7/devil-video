@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlignCenter,
   AlignLeft,
@@ -95,7 +95,36 @@ import {
 } from "../utils/musicSynth";
 import { buildSrtContent, formatTimecode } from "../utils/time";
 import { previewVoiceWithVariety, stopVoicePreview } from "../utils/voicePreview";
+import { drawAnimatedSampleScene } from "../utils/sampleMediaGen";
 import type { StudioTab } from "./LeftRail";
+
+const HoverSampleVideoCanvas: React.FC<{ scene: string }> = ({ scene }) => {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const cvs = canvasRef.current;
+    if (!cvs) return;
+    const ctx = cvs.getContext("2d");
+    if (!ctx) return;
+    let rafId = 0;
+    const start = performance.now();
+    const render = (now: number) => {
+      const fastSec = ((now - start) / 1000) * 3.8;
+      drawAnimatedSampleScene(ctx, scene, fastSec, cvs.width, cvs.height);
+      rafId = requestAnimationFrame(render);
+    };
+    rafId = requestAnimationFrame(render);
+    return () => cancelAnimationFrame(rafId);
+  }, [scene]);
+  return (
+    <canvas
+      ref={canvasRef}
+      data-testid="hover-fast-video-canvas"
+      width={320}
+      height={180}
+      className="w-full h-full object-cover"
+    />
+  );
+};
 
 interface InspectorPanelProps {
   activeTab: StudioTab;
@@ -315,6 +344,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const [mediaCategory, setMediaCategory] = useState<
     "all" | "video" | "photo" | "music" | "sfx"
   >("all");
+  const [hoveredMediaId, setHoveredMediaId] = useState<string | null>(null);
   const [pixabayQuery, setPixabayQuery] = useState("cinematic background");
 
   // Transitions Target
@@ -3772,9 +3802,98 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       : project.overlays.some((o) => o.label === item.name);
                   const previewThumb =
                     item.thumbnailUrl || (item.kind === "image" ? item.url : undefined);
+                  const isHoveredVideo =
+                    item.kind === "video" && hoveredMediaId === item.id;
+                  const videoHoverUrl =
+                    item.url ||
+                    (item.filename
+                      ? `/api/media/uploads/${encodeURIComponent(item.filename)}`
+                      : undefined);
+
+                  if (item.kind === "audio") {
+                    return (
+                      <div
+                        key={item.id}
+                        className={`col-span-2 group flex items-center gap-2 px-2 py-1.5 rounded-lg border bg-[#19192b] transition ${
+                          isUsedOnTimeline
+                            ? "border-[#6c5ce7] ring-1 ring-[#6c5ce7]/40"
+                            : "border-[#2c2c48] hover:border-[#6c5ce7]"
+                        }`}
+                      >
+                        {item.url ? (
+                          <button
+                            type="button"
+                            data-testid={`media-preview-${item.id}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handlePlayAudioUrl(`lib_aud_${item.id}`, item.url!);
+                            }}
+                            title="Preview Audio / SFX"
+                            className={`w-6 h-6 shrink-0 rounded-full flex items-center justify-center transition ${
+                              playingAudioId === `lib_aud_${item.id}`
+                                ? "bg-emerald-500 text-white"
+                                : "bg-[#252540] hover:bg-[#6c5ce7] text-zinc-200"
+                            }`}
+                          >
+                            {playingAudioId === `lib_aud_${item.id}` ? (
+                              <Volume2 className="w-3 h-3" />
+                            ) : (
+                              <Play className="w-3 h-3 ml-0.5" />
+                            )}
+                          </button>
+                        ) : (
+                          <span className="w-6 h-6 shrink-0 rounded-full bg-[#252540] text-[#a29bfe] flex items-center justify-center">
+                            <Music className="w-3 h-3" />
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          data-testid={`media-card-${item.id}`}
+                          draggable
+                          onDragStart={(e) => {
+                            e.dataTransfer.setData(
+                              MEDIA_LIBRARY_DRAG_TYPE,
+                              JSON.stringify(item)
+                            );
+                            e.dataTransfer.effectAllowed = "copy";
+                          }}
+                          onClick={() => onAddLibraryMediaToTimeline?.(item)}
+                          className="flex-1 min-w-0 flex items-center justify-between gap-2 text-left"
+                        >
+                          <div className="min-w-0 flex items-center gap-1.5">
+                            <span className="text-[11px] font-medium text-zinc-200 group-hover:text-white truncate">
+                              {item.name}
+                            </span>
+                            <span className="px-1 py-0.2 rounded bg-white/[0.06] text-[8px] font-mono text-zinc-400 shrink-0">
+                              {item.category === "sfx" ? "SFX" : "MP3"}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <span className="text-[9px] font-mono text-zinc-400">
+                              {formatTimecode(item.duration, false)}
+                            </span>
+                            {isUsedOnTimeline && (
+                              <span className="w-4 h-4 rounded bg-[#6c5ce7] text-white text-[9px] flex items-center justify-center font-bold">
+                                ✓
+                              </span>
+                            )}
+                          </div>
+                        </button>
+                      </div>
+                    );
+                  }
 
                   return (
-                    <div key={item.id} className="group text-left space-y-1">
+                    <div
+                      key={item.id}
+                      onMouseEnter={() => {
+                        if (item.kind === "video") setHoveredMediaId(item.id);
+                      }}
+                      onMouseLeave={() => {
+                        if (hoveredMediaId === item.id) setHoveredMediaId(null);
+                      }}
+                      className="group text-left space-y-1"
+                    >
                       <div className="relative">
                         <button
                           type="button"
@@ -3804,35 +3923,50 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                                 : "border-[#2c2c48] group-hover:border-[#6c5ce7]"
                             }`}
                           >
-                            {previewThumb ? (
+                            {isHoveredVideo && videoHoverUrl ? (
+                              <video
+                                data-testid={`hover-fast-video-${item.id}`}
+                                src={videoHoverUrl}
+                                muted
+                                loop
+                                playsInline
+                                autoPlay
+                                onLoadedMetadata={(e) => {
+                                  e.currentTarget.playbackRate = 3.5;
+                                }}
+                                onCanPlay={(e) => {
+                                  e.currentTarget.playbackRate = 3.5;
+                                }}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : isHoveredVideo && item.sample_scene ? (
+                              <HoverSampleVideoCanvas scene={item.sample_scene} />
+                            ) : previewThumb ? (
                               <img
                                 src={previewThumb}
                                 alt={item.name}
                                 className="block w-full h-auto max-h-36 object-contain"
                               />
-                            ) : item.kind === "audio" ? (
-                              <div className="flex flex-col items-center gap-0.5">
-                                <Music className="w-4 h-4 text-[#a29bfe]" />
-                                <span className="text-[9px] font-mono text-zinc-300">
-                                  {item.category === "sfx" ? "SFX" : "AUDIO"}
-                                </span>
-                              </div>
                             ) : (
                               <Film className="w-5 h-5 text-white/80" />
                             )}
 
-                            {item.kind !== "audio" && (
-                              <span className="absolute top-1 left-1 px-1 py-0.5 rounded bg-black/75 text-white flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition">
-                                {item.kind === "image" ? (
-                                  <ImageIcon className="w-3 h-3" />
-                                ) : (
-                                  <Film className="w-3 h-3" />
-                                )}
-                                <span className="text-[8px] uppercase">
-                                  {item.kind}
-                                </span>
+                            {isHoveredVideo && (
+                              <span className="absolute top-1 left-1 px-1 py-0.5 rounded bg-emerald-500/90 text-[8px] font-bold text-slate-950">
+                                3.5× FAST
                               </span>
                             )}
+
+                            <span className="absolute top-1 left-1 px-1 py-0.5 rounded bg-black/75 text-white flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition">
+                              {item.kind === "image" ? (
+                                <ImageIcon className="w-3 h-3" />
+                              ) : (
+                                <Film className="w-3 h-3" />
+                              )}
+                              <span className="text-[8px] uppercase">
+                                {item.kind}
+                              </span>
+                            </span>
                             {isUsedOnTimeline && (
                               <span className="absolute top-1 right-1 w-4 h-4 rounded bg-[#6c5ce7] text-white text-[9px] flex items-center justify-center font-bold shadow">
                                 ✓
@@ -3843,41 +3977,17 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                             </span>
                           </div>
                         </button>
-                        {item.kind !== "audio" && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onSetMediaAsBackground?.(item);
-                            }}
-                            title="Set as canvas background"
-                            className="absolute bottom-1 left-1 rounded bg-black/75 px-1.5 py-1 text-[9px] text-white opacity-0 group-hover:opacity-100 hover:bg-[#6c5ce7] transition"
-                          >
-                            Set background
-                          </button>
-                        )}
-                        {item.kind === "audio" && item.url && (
-                          <button
-                            type="button"
-                            data-testid={`media-preview-${item.id}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handlePlayAudioUrl(`lib_aud_${item.id}`, item.url!);
-                            }}
-                            title="Preview Audio / SFX"
-                            className={`absolute top-1 left-1 w-5 h-5 rounded-md flex items-center justify-center transition shadow ${
-                              playingAudioId === `lib_aud_${item.id}`
-                                ? "bg-emerald-500 text-white"
-                                : "bg-black/70 hover:bg-[#6c5ce7] text-zinc-200"
-                            }`}
-                          >
-                            {playingAudioId === `lib_aud_${item.id}` ? (
-                              <Volume2 className="w-3 h-3" />
-                            ) : (
-                              <Play className="w-3 h-3" />
-                            )}
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSetMediaAsBackground?.(item);
+                          }}
+                          title="Set as canvas background"
+                          className="absolute bottom-1 left-1 rounded bg-black/75 px-1.5 py-1 text-[9px] text-white opacity-0 group-hover:opacity-100 hover:bg-[#6c5ce7] transition"
+                        >
+                          Set background
+                        </button>
                       </div>
                       <div className="text-[10px] text-zinc-300 group-hover:text-white truncate">
                         {item.name}

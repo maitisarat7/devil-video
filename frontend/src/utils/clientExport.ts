@@ -155,8 +155,9 @@ export async function exportProjectInBrowser(
     project.trim_end > trimStart ? Math.min(rawDur, project.trim_end) : rawDur;
   const totalDur = Math.max(0.5, trimEnd - trimStart);
 
-  // Preload <video> elements per clip in project.clips
+  // Preload <video> elements and image slides per clip in project.clips
   const clipVideos = new Map<string, HTMLVideoElement>();
+  const clipImages = new Map<string, HTMLImageElement>();
   const clipsToLoad =
     project.clips && project.clips.length > 0
       ? project.clips
@@ -175,6 +176,19 @@ export async function exportProjectInBrowser(
 
   await Promise.all(
     clipsToLoad.map(async (clip) => {
+      if (clip.image_url) {
+        const img = new Image();
+        img.crossOrigin = "anonymous";
+        await new Promise<void>((resolve) => {
+          img.onload = () => resolve();
+          img.onerror = () => resolve();
+          img.src = clip.image_url!;
+        });
+        if (img.complete && img.naturalWidth > 0) {
+          clipImages.set(clip.id, img);
+        }
+        return;
+      }
       const src =
         clip.source_url ||
         clip.localUrl ||
@@ -355,6 +369,7 @@ export async function exportProjectInBrowser(
     }
 
     // Background-pinned cover images (cover canvas preserving aspect ratio - never stretched)
+    const clipImg = activeClip ? clipImages.get(activeClip.id) : undefined;
     if (activeVideo && activeClip && videoStillActive) {
       // Fit contain preserving aspect ratio inside canvas (never stretched)
       const vw = activeVideo.videoWidth || width;
@@ -363,10 +378,18 @@ export async function exportProjectInBrowser(
       const dw = vw * ratio;
       const dh = vh * ratio;
       ctx.drawImage(activeVideo, (width - dw) / 2, (height - dh) / 2, dw, dh);
+    } else if (clipImg && activeClip) {
+      const ratio = Math.min(
+        width / Math.max(1, clipImg.naturalWidth),
+        height / Math.max(1, clipImg.naturalHeight)
+      );
+      const dw = clipImg.naturalWidth * ratio;
+      const dh = clipImg.naturalHeight * ratio;
+      ctx.drawImage(clipImg, (width - dw) / 2, (height - dh) / 2, dw, dh);
     } else if (activeClip?.sample_scene && videoStillActive) {
       // Built-in real animated sample video scenes during source_duration
       drawAnimatedSampleScene(ctx, activeClip.sample_scene, clipLocalSec, width, height);
-    } else if (activeClip && !activeVideo && !activeClip.sample_scene) {
+    } else if (activeClip && !activeVideo && !clipImg && !activeClip.sample_scene) {
       const grad = ctx.createLinearGradient(0, 0, width, height);
       grad.addColorStop(0, activeClip.bg_color || "#161d2b");
       grad.addColorStop(0.55, "#12151c");

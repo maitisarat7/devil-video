@@ -781,8 +781,12 @@ export function App() {
     pushEdit((p) => ({ ...p, clips }), (n) => ({ clips: n.clips }));
 
   const handleResizeClip = useCallback(
-    (clipId: string, newDuration: number) => {
+    (clipId: string, newDuration: number, nextSourceOffset?: number) => {
       const clampedDur = Math.max(0.5, Number(newDuration.toFixed(2)));
+      const clampedOffset =
+        nextSourceOffset != null
+          ? Math.max(0, Number(nextSourceOffset.toFixed(2)))
+          : undefined;
       pushEdit(
         (prev) => {
           const prevTotal = prev.metadata.duration;
@@ -793,6 +797,9 @@ export function App() {
               ...c,
               start: Number(cursor.toFixed(2)),
               duration: Number(dur.toFixed(2)),
+              ...(c.id === clipId && clampedOffset !== undefined
+                ? { source_offset: clampedOffset }
+                : {}),
             };
             cursor += dur;
             return item;
@@ -829,6 +836,70 @@ export function App() {
     [pushEdit]
   );
 
+  const handleReorderClip = useCallback(
+    (clipId: string, targetIndex: number) => {
+      const fromIdx = project.clips.findIndex((c) => c.id === clipId);
+      if (fromIdx === -1 || project.clips.length < 2) return;
+      const clampedTarget = Math.max(
+        0,
+        Math.min(project.clips.length - 1, targetIndex)
+      );
+      if (fromIdx === clampedTarget) return;
+      const movedClip = project.clips[fromIdx];
+      const previewOrder = [...project.clips];
+      const [removed] = previewOrder.splice(fromIdx, 1);
+      previewOrder.splice(clampedTarget, 0, removed);
+      let syncCursor = 0;
+      let movedStart = 0;
+      for (const c of previewOrder) {
+        if (c.id === clipId) {
+          movedStart = Number(syncCursor.toFixed(2));
+          break;
+        }
+        syncCursor += c.duration;
+      }
+
+      pushEdit(
+        (prev) => {
+          const prevFrom = prev.clips.findIndex((c) => c.id === clipId);
+          if (prevFrom === -1 || prev.clips.length < 2) return prev;
+          const prevTo = Math.max(
+            0,
+            Math.min(prev.clips.length - 1, targetIndex)
+          );
+          if (prevFrom === prevTo) return prev;
+          const nextOrder = [...prev.clips];
+          const [moved] = nextOrder.splice(prevFrom, 1);
+          nextOrder.splice(prevTo, 0, moved);
+          let cursor = 0;
+          const rippled = nextOrder.map((c) => {
+            const item = { ...c, start: Number(cursor.toFixed(2)) };
+            cursor += c.duration;
+            return item;
+          });
+          const totalDur = Number(Math.max(0.5, cursor).toFixed(2));
+          return {
+            ...prev,
+            clips: rippled,
+            trim_end: totalDur,
+            metadata: { ...prev.metadata, duration: totalDur },
+          };
+        },
+        (next) => ({
+          clips: next.clips,
+          trim_end: next.trim_end,
+          metadata: next.metadata,
+        })
+      );
+      setCurrentTime(movedStart);
+      showToast(
+        "success",
+        `Moved "${movedClip.label}" to Slide ${clampedTarget + 1}.`
+      );
+    },
+    [project.clips, pushEdit, showToast]
+  );
+
   const handleChangeCanvasTransform = (canvas_transform: CanvasTransform) =>
     pushEdit(
       (p) => ({ ...p, canvas_transform }),
@@ -862,38 +933,233 @@ export function App() {
     );
   };
 
-  const handleSplitCaptionAtPlayhead = useCallback((atTime?: number) => {
-    const splitCursor = typeof atTime === "number" ? atTime : currentTime;
-    const target = project.captions.find(
-      (c) => splitCursor > c.start + 0.15 && splitCursor < c.end - 0.15
-    );
-    if (!target) {
-      showToast("error", "Move playhead inside a caption block to split it.");
-      return;
-    }
-    const splitAt = Number(splitCursor.toFixed(2));
-    const words = target.text.trim().split(/\s+/);
-    const mid = Math.max(1, Math.ceil(words.length / 2));
-    const firstText = words.slice(0, mid).join(" ");
-    const secondText = words.slice(mid).join(" ") || firstText;
+  const handleSplitCaptionAtPlayhead = useCallback(
+    (atTime?: number) => {
+      if (!selectedItem) {
+        showToast(
+          "error",
+          "Select an element or timeline clip first to split it."
+        );
+        return;
+      }
+      const splitAt = Number(
+        (typeof atTime === "number" ? atTime : currentTime).toFixed(2)
+      );
+      const uid = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 
-    const firstCap: CaptionSegment = { ...target, end: splitAt, text: firstText };
-    const secondCap: CaptionSegment = {
-      ...target,
-      id: `cap-${Date.now()}`,
-      start: splitAt,
-      end: target.end,
-      text: secondText,
-      group_id: null,
-    };
+      if (selectedItem.kind === "video") {
+        const clip = project.clips.find((c) => c.id === selectedItem.id);
+        if (!clip) {
+          showToast("error", "Selected video clip was not found.");
+          return;
+        }
+        const clipEnd = Number((clip.start + clip.duration).toFixed(2));
+        if (splitAt <= clip.start + 0.25 || splitAt >= clipEnd - 0.25) {
+          showToast(
+            "error",
+            "Place the playhead inside the selected clip to split it."
+          );
+          return;
+        }
+        const firstDur = Number((splitAt - clip.start).toFixed(2));
+        const secondDur = Number((clipEnd - splitAt).toFixed(2));
+        const partOne: VideoClipItem = { ...clip, duration: firstDur };
+        const partTwo: VideoClipItem = {
+          ...clip,
+          id: `clip-${uid}`,
+          label: `${clip.label.replace(/\s*\(Part \d+\)$/i, "")} (Part 2)`,
+          start: splitAt,
+          duration: secondDur,
+          source_offset: clip.image_url
+            ? 0
+            : Number(((clip.source_offset || 0) + firstDur).toFixed(2)),
+          transition: "none",
+        };
+        pushEdit(
+          (prev) => {
+            let cursor = 0;
+            const nextClips = prev.clips
+              .flatMap((c) => (c.id === clip.id ? [partOne, partTwo] : [c]))
+              .map((c) => {
+                const item = { ...c, start: Number(cursor.toFixed(2)) };
+                cursor += c.duration;
+                return item;
+              });
+            return { ...prev, clips: nextClips };
+          },
+          (next) => ({ clips: next.clips })
+        );
+        setSelectedItem({ kind: "video", id: partTwo.id });
+        setSelectedItems([{ kind: "video", id: partTwo.id }]);
+        showToast("success", `Split "${clip.label}" at ${splitAt.toFixed(1)}s.`);
+        return;
+      }
 
-    const nextCaps = project.captions
-      .flatMap((c) => (c.id === target.id ? [firstCap, secondCap] : [c]))
-      .sort((a, b) => a.start - b.start);
+      if (selectedItem.kind === "caption") {
+        const target = project.captions.find((c) => c.id === selectedItem.id);
+        if (!target || splitAt <= target.start + 0.15 || splitAt >= target.end - 0.15) {
+          showToast(
+            "error",
+            "Place the playhead inside the selected caption to split it."
+          );
+          return;
+        }
+        const words = target.text.trim().split(/\s+/);
+        const mid = Math.max(1, Math.ceil(words.length / 2));
+        const firstText = words.slice(0, mid).join(" ");
+        const secondText = words.slice(mid).join(" ") || firstText;
+        const firstCap: CaptionSegment = { ...target, end: splitAt, text: firstText };
+        const secondCap: CaptionSegment = {
+          ...target,
+          id: `cap-${uid}`,
+          start: splitAt,
+          end: target.end,
+          text: secondText,
+          group_id: null,
+        };
+        const nextCaps = project.captions
+          .flatMap((c) => (c.id === target.id ? [firstCap, secondCap] : [c]))
+          .sort((a, b) => a.start - b.start);
+        handleChangeCaptions(nextCaps);
+        setSelectedItem({ kind: "caption", id: secondCap.id });
+        setSelectedItems([{ kind: "caption", id: secondCap.id }]);
+        showToast("success", `Split caption at ${splitAt.toFixed(1)}s.`);
+        return;
+      }
 
-    handleChangeCaptions(nextCaps);
-    setSelectedItem({ kind: "caption", id: secondCap.id });
-  }, [project.captions, currentTime, handleChangeCaptions, showToast]);
+      if (selectedItem.kind === "element") {
+        const el = project.elements.find((item) => item.id === selectedItem.id);
+        if (!el || splitAt <= el.start + 0.2 || splitAt >= el.end - 0.2) {
+          showToast(
+            "error",
+            "Place the playhead inside the selected element to split it."
+          );
+          return;
+        }
+        const firstEl: ShapeElementItem = { ...el, end: splitAt };
+        const secondEl: ShapeElementItem = {
+          ...el,
+          id: `el-${uid}`,
+          start: splitAt,
+          group_id: null,
+        };
+        handleChangeElements(
+          project.elements.flatMap((item) =>
+            item.id === el.id ? [firstEl, secondEl] : [item]
+          )
+        );
+        setSelectedItem({ kind: "element", id: secondEl.id });
+        setSelectedItems([{ kind: "element", id: secondEl.id }]);
+        showToast("success", `Split element at ${splitAt.toFixed(1)}s.`);
+        return;
+      }
+
+      if (selectedItem.kind === "overlay") {
+        const ov = project.overlays.find((item) => item.id === selectedItem.id);
+        if (!ov || splitAt <= ov.start + 0.2 || splitAt >= ov.end - 0.2) {
+          showToast(
+            "error",
+            "Place the playhead inside the selected overlay to split it."
+          );
+          return;
+        }
+        const firstOv: OverlayItem = { ...ov, end: splitAt };
+        const secondOv: OverlayItem = {
+          ...ov,
+          id: `ov-${uid}`,
+          start: splitAt,
+          group_id: null,
+        };
+        handleChangeOverlays(
+          project.overlays.flatMap((item) =>
+            item.id === ov.id ? [firstOv, secondOv] : [item]
+          )
+        );
+        setSelectedItem({ kind: "overlay", id: secondOv.id });
+        setSelectedItems([{ kind: "overlay", id: secondOv.id }]);
+        showToast("success", `Split overlay at ${splitAt.toFixed(1)}s.`);
+        return;
+      }
+
+      if (selectedItem.kind === "music") {
+        const mus = project.music_tracks.find((m) => m.id === selectedItem.id);
+        const musEnd = mus ? mus.start + mus.duration : 0;
+        if (!mus || splitAt <= mus.start + 0.2 || splitAt >= musEnd - 0.2) {
+          showToast(
+            "error",
+            "Place the playhead inside the selected music block to split it."
+          );
+          return;
+        }
+        const firstMus: MusicTrackItem = {
+          ...mus,
+          duration: Number((splitAt - mus.start).toFixed(2)),
+        };
+        const secondMus: MusicTrackItem = {
+          ...mus,
+          id: `mus-${uid}`,
+          start: splitAt,
+          duration: Number((musEnd - splitAt).toFixed(2)),
+        };
+        handleChangeMusicTracks(
+          project.music_tracks.flatMap((m) =>
+            m.id === mus.id ? [firstMus, secondMus] : [m]
+          )
+        );
+        setSelectedItem({ kind: "music", id: secondMus.id });
+        setSelectedItems([{ kind: "music", id: secondMus.id }]);
+        showToast("success", `Split audio block at ${splitAt.toFixed(1)}s.`);
+        return;
+      }
+
+      if (selectedItem.kind === "voiceover") {
+        const vo = project.voiceovers.find((v) => v.id === selectedItem.id);
+        const voEnd = vo ? vo.start + (vo.duration || 2.5) : 0;
+        if (!vo || splitAt <= vo.start + 0.2 || splitAt >= voEnd - 0.2) {
+          showToast(
+            "error",
+            "Place the playhead inside the selected voiceover to split it."
+          );
+          return;
+        }
+        const firstVo: VoiceoverTrackItem = {
+          ...vo,
+          duration: Number((splitAt - vo.start).toFixed(2)),
+        };
+        const secondVo: VoiceoverTrackItem = {
+          ...vo,
+          id: `vo-${uid}`,
+          start: splitAt,
+          duration: Number((voEnd - splitAt).toFixed(2)),
+        };
+        handleChangeVoiceovers(
+          project.voiceovers.flatMap((v) =>
+            v.id === vo.id ? [firstVo, secondVo] : [v]
+          )
+        );
+        setSelectedItem({ kind: "voiceover", id: secondVo.id });
+        setSelectedItems([{ kind: "voiceover", id: secondVo.id }]);
+        showToast("success", `Split voiceover at ${splitAt.toFixed(1)}s.`);
+      }
+    },
+    [
+      selectedItem,
+      currentTime,
+      project.clips,
+      project.captions,
+      project.elements,
+      project.overlays,
+      project.music_tracks,
+      project.voiceovers,
+      pushEdit,
+      handleChangeCaptions,
+      handleChangeElements,
+      handleChangeOverlays,
+      handleChangeMusicTracks,
+      handleChangeVoiceovers,
+      showToast,
+    ]
+  );
 
   // Unified Copy / Paste / Duplicate / Delete for all timeline items
   const buildClipboardFromSelected = useCallback((): ClipboardItem => {
@@ -1212,12 +1478,54 @@ export function App() {
   const handleDuplicateSelected = useCallback(() => {
     if (selectedItems.length > 1) {
       const uid = Date.now();
+      const vidIds = new Set(
+        selectedItems.filter((s) => s.kind === "video").map((s) => s.id)
+      );
+      const capIds = new Set(
+        selectedItems.filter((s) => s.kind === "caption").map((s) => s.id)
+      );
+      const voIds = new Set(
+        selectedItems.filter((s) => s.kind === "voiceover").map((s) => s.id)
+      );
+      const musIds = new Set(
+        selectedItems.filter((s) => s.kind === "music").map((s) => s.id)
+      );
       const elIds = new Set(
         selectedItems.filter((s) => s.kind === "element").map((s) => s.id)
       );
       const ovIds = new Set(
         selectedItems.filter((s) => s.kind === "overlay").map((s) => s.id)
       );
+      const dupVids = project.clips
+        .filter((c) => vidIds.has(c.id))
+        .map((c, idx) => ({
+          ...c,
+          id: `clip-${uid}-${idx}`,
+          label: `${c.label} Copy`,
+        }));
+      const dupCaps = project.captions
+        .filter((c) => capIds.has(c.id))
+        .map((c, idx) => ({
+          ...c,
+          id: `cap-${uid}-${idx}`,
+          start: Number((c.start + 0.4).toFixed(2)),
+          end: Number((c.end + 0.4).toFixed(2)),
+          group_id: null,
+        }));
+      const dupVos = project.voiceovers
+        .filter((v) => voIds.has(v.id))
+        .map((v, idx) => ({
+          ...v,
+          id: `vo-${uid}-${idx}`,
+          start: Number((v.start + 0.4).toFixed(2)),
+        }));
+      const dupMus = project.music_tracks
+        .filter((m) => musIds.has(m.id))
+        .map((m, idx) => ({
+          ...m,
+          id: `mus-${uid}-${idx}`,
+          start: Number((m.start + 0.4).toFixed(2)),
+        }));
       const dupEls = project.elements
         .filter((e) => elIds.has(e.id))
         .map((e, idx) => ({
@@ -1236,19 +1544,52 @@ export function App() {
           y: Math.min(94, Number((o.y + 4).toFixed(1))),
           group_id: null,
         }));
-      if (dupEls.length === 0 && dupOvs.length === 0) return;
-      pushEdit(
-        (prev) => ({
-          ...prev,
-          elements: [...prev.elements, ...dupEls],
-          overlays: [...prev.overlays, ...dupOvs],
-        }),
-        (next) => ({ elements: next.elements, overlays: next.overlays })
-      );
       const nextSel: SelectedTimelineItem[] = [
+        ...dupVids.map((c) => ({ kind: "video" as const, id: c.id })),
+        ...dupCaps.map((c) => ({ kind: "caption" as const, id: c.id })),
+        ...dupVos.map((v) => ({ kind: "voiceover" as const, id: v.id })),
+        ...dupMus.map((m) => ({ kind: "music" as const, id: m.id })),
         ...dupEls.map((e) => ({ kind: "element" as const, id: e.id })),
         ...dupOvs.map((o) => ({ kind: "overlay" as const, id: o.id })),
       ];
+      if (nextSel.length === 0) return;
+      pushEdit(
+        (prev) => {
+          let cursor = 0;
+          const allClips = [...prev.clips, ...dupVids].map((c) => {
+            const item = { ...c, start: Number(cursor.toFixed(2)) };
+            cursor += c.duration;
+            return item;
+          });
+          const totalDur = Number(
+            Math.max(prev.metadata.duration || 0, cursor).toFixed(2)
+          );
+          return {
+            ...prev,
+            clips: allClips,
+            captions: [...prev.captions, ...dupCaps].sort((a, b) => a.start - b.start),
+            voiceovers: [...prev.voiceovers, ...dupVos].sort((a, b) => a.start - b.start),
+            music_tracks: [...prev.music_tracks, ...dupMus].sort((a, b) => a.start - b.start),
+            elements: [...prev.elements, ...dupEls],
+            overlays: [...prev.overlays, ...dupOvs],
+            trim_end: dupVids.length > 0 ? totalDur : prev.trim_end,
+            metadata:
+              dupVids.length > 0
+                ? { ...prev.metadata, duration: totalDur }
+                : prev.metadata,
+          };
+        },
+        (next) => ({
+          clips: next.clips,
+          captions: next.captions,
+          voiceovers: next.voiceovers,
+          music_tracks: next.music_tracks,
+          elements: next.elements,
+          overlays: next.overlays,
+          trim_end: next.trim_end,
+          metadata: next.metadata,
+        })
+      );
       setSelectedItems(nextSel);
       setSelectedItem(nextSel[nextSel.length - 1] ?? null);
       showToast("success", `Duplicated ${nextSel.length} items.`);
@@ -1261,6 +1602,10 @@ export function App() {
     pasteClipboardItem(clip, baseStart + 0.4);
   }, [
     selectedItems,
+    project.clips,
+    project.captions,
+    project.voiceovers,
+    project.music_tracks,
     project.elements,
     project.overlays,
     pushEdit,
@@ -1381,8 +1726,17 @@ export function App() {
 
   const handleDeleteSelected = useCallback(() => {
     if (selectedItems.length > 1) {
+      const vidIds = new Set(
+        selectedItems.filter((s) => s.kind === "video").map((s) => s.id)
+      );
       const capIds = new Set(
         selectedItems.filter((s) => s.kind === "caption").map((s) => s.id)
+      );
+      const voIds = new Set(
+        selectedItems.filter((s) => s.kind === "voiceover").map((s) => s.id)
+      );
+      const musIds = new Set(
+        selectedItems.filter((s) => s.kind === "music").map((s) => s.id)
       );
       const elIds = new Set(
         selectedItems.filter((s) => s.kind === "element").map((s) => s.id)
@@ -1390,15 +1744,49 @@ export function App() {
       const ovIds = new Set(
         selectedItems.filter((s) => s.kind === "overlay").map((s) => s.id)
       );
+      if (vidIds.size > 0) setIsPlaying(false);
       pushEdit(
-        (prev) => ({
-          ...prev,
-          captions: prev.captions.filter((c) => !capIds.has(c.id)),
-          elements: prev.elements.filter((e) => !elIds.has(e.id)),
-          overlays: prev.overlays.filter((o) => !ovIds.has(o.id)),
-        }),
+        (prev) => {
+          const remainingClips = prev.clips.filter((c) => !vidIds.has(c.id));
+          let cursor = 0;
+          const rippled = remainingClips.map((c) => {
+            const item = { ...c, start: Number(cursor.toFixed(2)) };
+            cursor += c.duration;
+            return item;
+          });
+          const totalDur = Number(cursor.toFixed(2));
+          if (vidIds.size > 0 && rippled.length === 0) {
+            setHasMainClip(false);
+            setLocalVideoUrl(null);
+          }
+          return {
+            ...prev,
+            clips: vidIds.size > 0 ? rippled : prev.clips,
+            active_filename:
+              vidIds.size > 0 && rippled.length === 0 ? "" : prev.active_filename,
+            is_demo:
+              vidIds.size > 0 && rippled.length === 0 ? false : prev.is_demo,
+            trim_start: vidIds.size > 0 ? 0 : prev.trim_start,
+            trim_end: vidIds.size > 0 ? totalDur : prev.trim_end,
+            metadata:
+              vidIds.size > 0
+                ? { ...prev.metadata, duration: totalDur }
+                : prev.metadata,
+            captions: prev.captions.filter((c) => !capIds.has(c.id)),
+            voiceovers: prev.voiceovers.filter((v) => !voIds.has(v.id)),
+            music_tracks: prev.music_tracks.filter((m) => !musIds.has(m.id)),
+            elements: prev.elements.filter((e) => !elIds.has(e.id)),
+            overlays: prev.overlays.filter((o) => !ovIds.has(o.id)),
+          };
+        },
         (next) => ({
+          clips: next.clips,
+          trim_start: next.trim_start,
+          trim_end: next.trim_end,
+          metadata: next.metadata,
           captions: next.captions,
+          voiceovers: next.voiceovers,
+          music_tracks: next.music_tracks,
           elements: next.elements,
           overlays: next.overlays,
         })
@@ -1596,21 +1984,6 @@ export function App() {
       if (key === "s" && !mod) {
         e.preventDefault();
         handleSplitCaptionAtPlayhead();
-        return;
-      }
-      if (key === "i" && !mod) {
-        e.preventDefault();
-        const end = project.trim_end || project.metadata.duration || 5;
-        handleTrimChange(Math.min(currentTime, end - 0.3), end);
-        return;
-      }
-      if (key === "o" && !mod) {
-        e.preventDefault();
-        const dur = project.metadata.duration || 5;
-        handleTrimChange(
-          project.trim_start,
-          Math.max(project.trim_start + 0.3, Math.min(dur, currentTime))
-        );
         return;
       }
       if (e.key === "ArrowLeft") {
@@ -2088,6 +2461,72 @@ export function App() {
     handleSelectItem({ kind: "overlay", id: overlay.id }, false);
     showToast("success", `Added ${item.name} as a movable canvas background.`);
   };
+
+  const handleAddOverlayAsNextSlide = useCallback(
+    (overlayId: string) => {
+      const ov = project.overlays.find((o) => o.id === overlayId);
+      if (!ov || (ov.kind !== "image" && ov.kind !== "video")) return;
+      const imageUrl =
+        ov.kind === "image"
+          ? ov.localUrl ||
+            (ov.filename ? `/api/media/uploads/${encodeURIComponent(ov.filename)}` : undefined)
+          : undefined;
+      const videoUrl =
+        ov.kind === "video"
+          ? ov.localUrl ||
+            (ov.filename ? `/api/media/uploads/${encodeURIComponent(ov.filename)}` : undefined)
+          : undefined;
+      const newClipId = `clip-${Date.now()}`;
+      const createdStart = Number(
+        project.clips.reduce((acc, c) => acc + c.duration, 0).toFixed(2)
+      );
+
+      pushEdit(
+        (prev) => {
+          let cursor = 0;
+          const rippled = prev.clips.map((c) => {
+            const item = { ...c, start: Number(cursor.toFixed(2)) };
+            cursor += c.duration;
+            return item;
+          });
+          const slideStart = Number(cursor.toFixed(2));
+          const slideDur = Math.max(
+            2,
+            Number((ov.end - ov.start || 5).toFixed(2))
+          );
+          const nextClip: VideoClipItem = {
+            id: newClipId,
+            label: ov.label || "Image Slide",
+            filename: ov.filename || "",
+            ...(imageUrl ? { image_url: imageUrl } : {}),
+            ...(videoUrl ? { localUrl: videoUrl, source_url: videoUrl } : {}),
+            start: slideStart,
+            duration: slideDur,
+            source_duration: slideDur,
+            bg_color: "#0b0d12",
+          };
+          const totalDur = Number((cursor + nextClip.duration).toFixed(2));
+          return {
+            ...prev,
+            clips: [...rippled, nextClip],
+            trim_end: totalDur,
+            metadata: { ...prev.metadata, duration: totalDur },
+          };
+        },
+        (next) => ({
+          clips: next.clips,
+          trim_end: next.trim_end,
+          metadata: next.metadata,
+        })
+      );
+      setIsPlaying(false);
+      setHasMainClip(true);
+      setCurrentTime(createdStart);
+      handleSelectItem({ kind: "video", id: newClipId }, false);
+      showToast("success", `Added "${ov.label}" as Next Slide!`);
+    },
+    [handleSelectItem, project.clips, project.overlays, pushEdit, showToast]
+  );
 
   const handleCreateBlankProject = async (
     name: string,
@@ -2743,6 +3182,7 @@ export function App() {
             onChangeCanvasSize={handleChangeCanvasSize}
             onChangeElements={handleChangeElements}
             onChangeOverlays={handleChangeOverlays}
+            onAddOverlayAsNextSlide={handleAddOverlayAsNextSlide}
             onChangeDrawStrokes={handleChangeDrawStrokes}
             onChangeWatermarkRemovals={handleChangeWatermarkRemovals}
             onChangeBrandWatermark={handleChangeBrandWatermark}
@@ -2778,6 +3218,7 @@ export function App() {
           onChangeMusicTracks={handleChangeMusicTracks}
           onChangeElements={handleChangeElements}
           onChangeOverlays={handleChangeOverlays}
+          onAddOverlayAsNextSlide={handleAddOverlayAsNextSlide}
           onChangeCanvasTransform={handleChangeCanvasTransform}
           onChangeCanvasSize={handleChangeCanvasSize}
           onChangeStyle={handleChangeStyle}
@@ -2822,6 +3263,7 @@ export function App() {
         videoEffect={project.video_effect}
         subtitleAnimation={project.subtitle_style.animation}
         selectedItem={selectedItem}
+        selectedItems={selectedItems}
         silenceRemoved={project.silence_removed}
         hasClipboard={Boolean(clipboard)}
         onSeek={handleSeek}
@@ -2840,9 +3282,14 @@ export function App() {
         onChangeOverlays={handleChangeOverlays}
         onAddSlide5s={handleAddSlide5s}
         onResizeClip={handleResizeClip}
+        onReorderClip={handleReorderClip}
         onAppendVideoClick={() => appendVideoRef.current?.click()}
         onDropMedia={handleAddLibraryMediaToTimeline}
-        onSelectItem={(it) => handleSelectItem(it, false)}
+        onSelectItem={handleSelectItem}
+        onSelectManyItems={(items) => {
+          setSelectedItems(items);
+          setSelectedItem(items.length > 0 ? items[items.length - 1] : null);
+        }}
         onSelectAudioTrack={() => {
           handleSelectItem(null, false);
           setSelectedCutIndex(null);

@@ -195,10 +195,12 @@ export interface VideoClipItem {
   label: string;
   filename: string;
   source_url?: string;
+  image_url?: string;
   localUrl?: string;
   start: number;
   duration: number;
   source_duration?: number;
+  source_offset?: number;
   speed_curve?: SpeedCurvePoint[];
   sample_scene?: string;
   bg_color?: string;

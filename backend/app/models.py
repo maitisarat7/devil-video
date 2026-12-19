@@ -180,9 +180,11 @@ class VideoClipItem(BaseModel):
     label: str
     filename: str = ""
     source_url: Optional[str] = None
+    image_url: Optional[str] = None
     start: float = Field(default=0.0, ge=0.0)
     duration: float = Field(default=5.0, ge=0.2)
     source_duration: Optional[float] = Field(default=None, ge=0.0)
+    source_offset: float = Field(default=0.0, ge=0.0)
     speed_curve: list[SpeedCurvePoint] = Field(default_factory=list)
     sample_scene: Optional[str] = None
     bg_color: str = "#161b26"

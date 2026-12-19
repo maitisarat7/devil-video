@@ -23,7 +23,9 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
       const data = await response.json();
       if (data?.detail) detail = String(data.detail);
     } catch {
-      // ignore json parse failure
+      if (response.status >= 500) {
+        detail = `Backend API server on 127.0.0.1:8000 is not responding (HTTP ${response.status}). Make sure the FastAPI server is running.`;
+      }
     }
     throw new Error(detail);
   }

@@ -98,11 +98,12 @@ interface RightInspectorProps {
   onChangeMusicTracks: (tracks: MusicTrackItem[]) => void;
   onChangeElements: (elements: ShapeElementItem[]) => void;
   onChangeOverlays: (overlays: OverlayItem[]) => void;
+  onAddOverlayAsNextSlide?: (overlayId: string) => void;
   onChangeCanvasTransform: (transform: CanvasTransform) => void;
   onChangeCanvasSize: (width: number, height: number) => void;
   onChangeStyle: (style: SubtitleStyle) => void;
   onChangeTransition: (transition: TransitionConfig) => void;
-  onResizeClip: (clipId: string, newDuration: number) => void;
+  onResizeClip: (clipId: string, newDuration: number, nextSourceOffset?: number) => void;
   onTrimChange: (trimStart: number, trimEnd: number) => void;
   onToggleNormalizeAudio: (normalize: boolean) => void;
   onReplayAnimation: () => void;
@@ -150,6 +151,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   onChangeMusicTracks,
   onChangeElements,
   onChangeOverlays,
+  onAddOverlayAsNextSlide,
   onChangeCanvasTransform,
   onChangeCanvasSize,
   onChangeStyle,
@@ -2044,6 +2046,16 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                         {selectedOverlay.is_background ? "Detach BG" : "Cover Canvas BG"}
                       </button>
                     </div>
+                    {onAddOverlayAsNextSlide && (
+                      <button
+                        type="button"
+                        data-testid="inspector-image-to-slide-btn"
+                        onClick={() => onAddOverlayAsNextSlide(selectedOverlay.id)}
+                        className="w-full px-2 py-1.5 rounded bg-sky-500/20 hover:bg-sky-500/30 text-[10px] font-semibold text-sky-200 border border-sky-400/40 transition"
+                      >
+                        + Add as Next Slide on Timeline
+                      </button>
+                    )}
                     <p className="text-[10px] text-zinc-500 leading-snug">
                       Aspect ratio is always preserved — images never stretch.
                     </p>
@@ -2925,7 +2937,27 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                         </span>
                       )}
                     </div>
-                    <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                    <div className="grid grid-cols-3 gap-1.5 text-[10px]">
+                      <label className="bg-[#1b1b2e] border border-[#2c2c48] rounded px-2 py-1 flex items-center justify-between font-mono">
+                        <span className="text-zinc-500">In (s)</span>
+                        <input
+                          data-testid="clip-source-offset-input"
+                          type="number"
+                          min={0}
+                          max={Math.max(0, (targetClip.source_duration ?? targetClip.duration) - 0.5)}
+                          step={0.5}
+                          value={Number((targetClip.source_offset || 0).toFixed(1))}
+                          onChange={(e) => {
+                            const nextOffset = Math.max(0, Number(e.target.value) || 0);
+                            const prevOffset = targetClip.source_offset || 0;
+                            const diff = nextOffset - prevOffset;
+                            const nextDur = Math.max(0.5, targetClip.duration - diff);
+                            onResizeClip(targetClip.id, nextDur, nextOffset);
+                          }}
+                          className="w-10 bg-transparent text-right text-white outline-none"
+                          title="Crop starting seconds from video clip"
+                        />
+                      </label>
                       <label className="bg-[#1b1b2e] border border-[#2c2c48] rounded px-2 py-1 flex items-center justify-between font-mono">
                         <span className="text-zinc-500">Dur (s)</span>
                         <input
@@ -2939,11 +2971,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                             const nextDur = Math.max(0.5, Number(e.target.value) || 5);
                             onResizeClip(targetClip.id, nextDur);
                           }}
-                          className="w-12 bg-transparent text-right text-white outline-none"
+                          className="w-10 bg-transparent text-right text-white outline-none"
                         />
                       </label>
                       <label className="bg-[#1b1b2e] border border-[#2c2c48] rounded px-2 py-1 flex items-center justify-between">
-                        <span className="text-zinc-400">Tail BG</span>
+                        <span className="text-zinc-400">Tail</span>
                         <input
                           data-testid="clip-tail-bg-input"
                           type="color"

@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowLeft,
   ArrowLeftRight,
-  ArrowLeftToLine,
-  ArrowRightToLine,
+  ArrowRight,
+  CheckSquare,
   ClipboardPaste,
   Copy,
   Film,
@@ -13,7 +14,6 @@ import {
   Music,
   Play,
   Plus,
-  RotateCcw,
   Scissors,
   Shapes,
   Sparkles,
@@ -21,6 +21,7 @@ import {
   Subtitles,
   Trash2,
   Type,
+  X,
 } from "lucide-react";
 import { MEDIA_LIBRARY_DRAG_TYPE } from "../types/studio";
 import type {
@@ -65,6 +66,7 @@ interface BottomTimelineProps {
   videoEffect?: VideoEffectConfig | null;
   subtitleAnimation?: string;
   selectedItem: SelectedTimelineItem | null;
+  selectedItems?: SelectedTimelineItem[];
   silenceRemoved: boolean;
   hasClipboard?: boolean;
   onSeek: (time: number) => void;
@@ -79,8 +81,10 @@ interface BottomTimelineProps {
   onAddSlide5s: () => void;
   onAppendVideoClick: () => void;
   onDropMedia?: (item: MediaLibraryItem, atTime: number) => void;
-  onResizeClip?: (clipId: string, newDuration: number) => void;
-  onSelectItem: (item: SelectedTimelineItem | null) => void;
+  onResizeClip?: (clipId: string, newDuration: number, nextSourceOffset?: number) => void;
+  onReorderClip?: (clipId: string, targetIndex: number) => void;
+  onSelectItem: (item: SelectedTimelineItem | null, additive?: boolean) => void;
+  onSelectManyItems?: (items: SelectedTimelineItem[]) => void;
   onSelectAudioTrack?: () => void;
   onOpenClipTransition?: (clipIndex: number) => void;
   onCopySelected?: () => void;
@@ -120,10 +124,35 @@ function parseDraggedMedia(payload: string): MediaLibraryItem | null {
 
 type DragState =
   | { kind: "playhead" }
-  | { kind: "trim-start" }
-  | { kind: "trim-end" }
-  | { kind: "video-left"; id: string; fixedEnd: number }
-  | { kind: "video-right"; id: string; fixedStart: number }
+  | {
+      kind: "marquee";
+      startClientX: number;
+      startClientY: number;
+      curClientX: number;
+      curClientY: number;
+    }
+  | {
+      kind: "video-left";
+      id: string;
+      origStart: number;
+      fixedEnd: number;
+      origDuration: number;
+      origOffset: number;
+      startClientX: number;
+    }
+  | {
+      kind: "video-right";
+      id: string;
+      fixedStart: number;
+      origOffset: number;
+    }
+  | {
+      kind: "video-reorder";
+      id: string;
+      fromIndex: number;
+      startClientX: number;
+      clickTime: number;
+    }
   | { kind: "caption-move"; id: string; grabOffset: number; length: number }
   | { kind: "caption-left"; id: string; fixedEnd: number }
   | { kind: "caption-right"; id: string; fixedStart: number }
@@ -178,12 +207,13 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
   videoEffect = null,
   subtitleAnimation = "none",
   selectedItem,
+  selectedItems = [],
   silenceRemoved,
   hasClipboard = false,
   onSeek,
   onOpenEffectSettings,
   onTimelineZoomChange,
-  onTrimChange,
+  onTrimChange: _onTrimChange,
   onChangeCaptions,
   onChangeVoiceovers,
   onChangeMusicTracks,
@@ -193,7 +223,9 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
   onAppendVideoClick,
   onDropMedia,
   onResizeClip,
+  onReorderClip,
   onSelectItem,
+  onSelectManyItems,
   onSelectAudioTrack,
   onOpenClipTransition,
   onCopySelected,
@@ -206,9 +238,40 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
   const trackRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const [dragState, setDragState] = useState<DragState>(null);
+  const [marqueeMode, setMarqueeMode] = useState(false);
+  const [videoTrimPreview, setVideoTrimPreview] = useState<{
+    id: string;
+    leftSec: number;
+    durSec: number;
+    offsetSec?: number;
+    origStart: number;
+    fixedEnd: number;
+    deltaOffset: number;
+  } | null>(null);
+  const videoTrimPreviewRef = useRef(videoTrimPreview);
+  videoTrimPreviewRef.current = videoTrimPreview;
+  const [reorderPreview, setReorderPreview] = useState<{
+    id: string;
+    fromIndex: number;
+    dropSlot: number;
+    active: boolean;
+    clickTime: number;
+  } | null>(null);
+  const reorderPreviewRef = useRef(reorderPreview);
+  reorderPreviewRef.current = reorderPreview;
   const [hoverX, setHoverX] = useState<{ pct: number; time: number } | null>(null);
   const [contextMenu, setContextMenu] = useState<TimelineContextMenuState | null>(null);
   const zoom = Math.max(1, Math.min(8, timelineZoom || 1));
+
+  const isTimelineSelected = useCallback(
+    (kind: TimelineItemKind, id: string) =>
+      (selectedItem?.kind === kind && selectedItem?.id === id) ||
+      selectedItems.some((s) => s.kind === kind && s.id === id),
+    [selectedItem, selectedItems]
+  );
+
+  const selectionCount =
+    selectedItems.length > 0 ? selectedItems.length : selectedItem ? 1 : 0;
 
   useEffect(() => {
     const el = scrollContainerRef.current;
@@ -260,24 +323,99 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
         case "playhead":
           onSeek(t);
           break;
-        case "trim-start": {
-          const clamped = Math.min(t, effectiveTrimEnd - 0.3);
-          onTrimChange(Math.max(0, clamped), effectiveTrimEnd);
-          break;
-        }
-        case "trim-end": {
-          const clamped = Math.max(t, trimStart + 0.3);
-          onTrimChange(trimStart, Math.min(safeDuration, clamped));
+        case "marquee": {
+          const nextMarquee: DragState = {
+            ...dragState,
+            curClientX: e.clientX,
+            curClientY: e.clientY,
+          };
+          setDragState(nextMarquee);
+          const container = trackRef.current;
+          if (container && onSelectManyItems) {
+            const left = Math.min(dragState.startClientX, e.clientX);
+            const right = Math.max(dragState.startClientX, e.clientX);
+            const top = Math.min(dragState.startClientY, e.clientY);
+            const bottom = Math.max(dragState.startClientY, e.clientY);
+            if (right - left > 4 || bottom - top > 4) {
+              const hit: SelectedTimelineItem[] = [];
+              container
+                .querySelectorAll<HTMLElement>("[data-tl-kind][data-tl-id]")
+                .forEach((node) => {
+                  const r = node.getBoundingClientRect();
+                  const overlaps =
+                    r.right >= left && r.left <= right && r.bottom >= top && r.top <= bottom;
+                  if (overlaps) {
+                    const k = node.dataset.tlKind as TimelineItemKind;
+                    const id = node.dataset.tlId;
+                    if (k && id) hit.push({ kind: k, id });
+                  }
+                });
+              onSelectManyItems(hit);
+            }
+          }
           break;
         }
         case "video-left": {
-          const nextDur = Math.max(0.5, Number((dragState.fixedEnd - rawT).toFixed(2)));
-          onResizeClip?.(dragState.id, nextDur);
+          // Left-to-right cut: move left edge rightwards while keeping right edge pinned at fixedEnd
+          const trackEl = trackRef.current;
+          const rectW = Math.max(1, trackEl?.getBoundingClientRect().width || 1);
+          const deltaT = ((e.clientX - dragState.startClientX) / rectW) * timelineSpan;
+          const maxOffset = dragState.origOffset + dragState.origDuration - 0.5;
+          const nextOffset = Math.max(
+            0,
+            Math.min(maxOffset, Number((dragState.origOffset + deltaT).toFixed(2)))
+          );
+          const deltaOffset = Number((nextOffset - dragState.origOffset).toFixed(2));
+          const nextDur = Math.max(
+            0.5,
+            Number((dragState.origDuration - deltaOffset).toFixed(2))
+          );
+          const nextLeft = Number((dragState.fixedEnd - nextDur).toFixed(2));
+          setVideoTrimPreview({
+            id: dragState.id,
+            leftSec: nextLeft,
+            durSec: nextDur,
+            offsetSec: nextOffset,
+            origStart: dragState.origStart,
+            fixedEnd: dragState.fixedEnd,
+            deltaOffset,
+          });
           break;
         }
         case "video-right": {
           const nextDur = Math.max(0.5, Number((rawT - dragState.fixedStart).toFixed(2)));
-          onResizeClip?.(dragState.id, nextDur);
+          setVideoTrimPreview({
+            id: dragState.id,
+            leftSec: dragState.fixedStart,
+            durSec: nextDur,
+            offsetSec: dragState.origOffset,
+            origStart: dragState.fixedStart,
+            fixedEnd: Number((dragState.fixedStart + nextDur).toFixed(2)),
+            deltaOffset: 0,
+          });
+          break;
+        }
+        case "video-reorder": {
+          const movedEnough =
+            reorderPreviewRef.current?.active ||
+            Math.abs(e.clientX - dragState.startClientX) > 6;
+          if (!movedEnough) break;
+          let slot = clips.length;
+          for (let i = 0; i < clips.length; i++) {
+            const c = clips[i];
+            const mid = c.start + c.duration * 0.5;
+            if (rawT < mid) {
+              slot = i;
+              break;
+            }
+          }
+          setReorderPreview({
+            id: dragState.id,
+            fromIndex: dragState.fromIndex,
+            dropSlot: slot,
+            active: true,
+            clickTime: dragState.clickTime,
+          });
           break;
         }
         case "caption-move": {
@@ -467,7 +605,29 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
       }
     };
 
-    const handleUp = () => setDragState(null);
+    const handleUp = () => {
+      const pendingTrim = videoTrimPreviewRef.current;
+      if (pendingTrim) {
+        onResizeClip?.(pendingTrim.id, pendingTrim.durSec, pendingTrim.offsetSec);
+        setVideoTrimPreview(null);
+      }
+      const pendingReorder = reorderPreviewRef.current;
+      if (pendingReorder) {
+        if (pendingReorder.active) {
+          const destIndex =
+            pendingReorder.dropSlot > pendingReorder.fromIndex
+              ? pendingReorder.dropSlot - 1
+              : pendingReorder.dropSlot;
+          if (destIndex !== pendingReorder.fromIndex) {
+            onReorderClip?.(pendingReorder.id, destIndex);
+          }
+        } else {
+          onSeek(pendingReorder.clickTime);
+        }
+        setReorderPreview(null);
+      }
+      setDragState(null);
+    };
     window.addEventListener("pointermove", handleMove);
     window.addEventListener("pointerup", handleUp);
     return () => {
@@ -476,13 +636,14 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
     };
   }, [
     dragState,
+    clips,
     clientXToTime,
     clientXToRulerTime,
     onSeek,
-    onTrimChange,
     onResizeClip,
-    trimStart,
-    effectiveTrimEnd,
+    onReorderClip,
+    onSelectManyItems,
+    timelineSpan,
     safeDuration,
     captions,
     voiceovers,
@@ -642,26 +803,34 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
         <div className="flex items-center gap-0.5">
           <button
             type="button"
+            data-testid="timeline-split-btn"
             onClick={() => onSplitCaptionAtPlayhead()}
-            title="Split caption at playhead (S)"
-            className="p-1.5 rounded-md text-zinc-400 hover:text-white hover:bg-white/5 transition"
+            disabled={!selectedItem}
+            title={
+              selectedItem
+                ? `Split selected ${selectedItem.kind} at playhead (S)`
+                : "Select an element or timeline item first to split (S)"
+            }
+            className="p-1.5 rounded-md text-zinc-400 hover:text-white hover:bg-white/5 disabled:opacity-30 transition"
           >
             <Scissors className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
+            data-testid="timeline-duplicate-btn"
             onClick={onDuplicateSelected}
-            disabled={!selectedItem}
-            title="Duplicate selected item (Ctrl+D)"
+            disabled={selectionCount === 0}
+            title="Duplicate selected item(s) (Ctrl+D)"
             className="p-1.5 rounded-md text-zinc-400 hover:text-white hover:bg-white/5 disabled:opacity-30 transition"
           >
             <Copy className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
+            data-testid="timeline-delete-btn"
             onClick={onDeleteSelected}
-            disabled={!selectedItem}
-            title="Delete selected item (Del)"
+            disabled={selectionCount === 0}
+            title="Delete selected item(s) (Del)"
             className="p-1.5 rounded-md text-zinc-400 hover:text-rose-400 hover:bg-white/5 disabled:opacity-30 transition"
           >
             <Trash2 className="w-3.5 h-3.5" />
@@ -671,36 +840,34 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
 
           <button
             type="button"
-            onClick={() =>
-              onTrimChange(Math.min(currentTime, effectiveTrimEnd - 0.3), effectiveTrimEnd)
-            }
-            title="Set Trim In at playhead (I)"
-            className="p-1 rounded text-zinc-500 hover:text-zinc-200 hover:bg-white/5 transition"
+            data-testid="timeline-multiselect-toggle"
+            onClick={() => setMarqueeMode((v) => !v)}
+            title="Multi-Select Mode (drag box on timeline, or hold Shift/Ctrl + Click items)"
+            className={`px-2 py-0.5 rounded border text-[10px] font-medium flex items-center gap-1 transition ${
+              marqueeMode
+                ? "bg-[#6c5ce7] border-[#a29bfe] text-white"
+                : "bg-[#1b1c26] hover:bg-[#252736] border-white/[0.07] text-zinc-300 hover:text-white"
+            }`}
           >
-            <ArrowLeftToLine className="w-3 h-3" />
+            <CheckSquare className="w-3 h-3" />
+            <span>Multi-Select</span>
           </button>
-          <button
-            type="button"
-            onClick={() =>
-              onTrimChange(
-                trimStart,
-                Math.max(trimStart + 0.3, Math.min(safeDuration, currentTime))
-              )
-            }
-            title="Set Trim Out at playhead (O)"
-            className="p-1 rounded text-zinc-500 hover:text-zinc-200 hover:bg-white/5 transition"
-          >
-            <ArrowRightToLine className="w-3 h-3" />
-          </button>
-          {(trimStart > 0.02 || effectiveTrimEnd < safeDuration - 0.02) && (
-            <button
-              type="button"
-              onClick={() => onTrimChange(0, safeDuration)}
-              title="Reset Trim"
-              className="p-1 rounded text-zinc-500 hover:text-zinc-200 hover:bg-white/5 transition"
+
+          {selectionCount > 1 && (
+            <span
+              data-testid="timeline-selection-count"
+              className="ml-1 px-1.5 py-0.5 rounded bg-sky-500/20 border border-sky-400/40 text-[10px] font-mono text-sky-200 inline-flex items-center gap-1"
             >
-              <RotateCcw className="w-3 h-3" />
-            </button>
+              {selectionCount} selected
+              <button
+                type="button"
+                onClick={() => onSelectItem(null, false)}
+                title="Clear selection"
+                className="hover:text-white"
+              >
+                <X className="w-2.5 h-2.5" />
+              </button>
+            </span>
           )}
 
           <div className="w-px h-3.5 bg-white/[0.08] mx-1" />
@@ -715,6 +882,37 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
             <Film className="w-3 h-3 text-[#a29bfe]" />
             <span>+ Video</span>
           </button>
+
+          {selectedItem?.kind === "video" &&
+            clips.length > 1 &&
+            (() => {
+              const selClipIdx = clips.findIndex((c) => c.id === selectedItem.id);
+              if (selClipIdx === -1) return null;
+              return (
+                <>
+                  <button
+                    type="button"
+                    data-testid="timeline-slide-left-btn"
+                    disabled={selClipIdx === 0}
+                    onClick={() => onReorderClip?.(selectedItem.id, selClipIdx - 1)}
+                    title="Move slide left"
+                    className="p-1 rounded bg-[#1b1c26] hover:bg-[#252736] border border-white/[0.07] text-zinc-300 hover:text-white disabled:opacity-30 transition"
+                  >
+                    <ArrowLeft className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="timeline-slide-right-btn"
+                    disabled={selClipIdx >= clips.length - 1}
+                    onClick={() => onReorderClip?.(selectedItem.id, selClipIdx + 1)}
+                    title="Move slide right"
+                    className="p-1 rounded bg-[#1b1c26] hover:bg-[#252736] border border-white/[0.07] text-zinc-300 hover:text-white disabled:opacity-30 transition"
+                  >
+                    <ArrowRight className="w-3 h-3" />
+                  </button>
+                </>
+              );
+            })()}
         </div>
 
         <div className="font-mono text-[11px] text-zinc-400 tabular-nums flex items-center gap-1.5">
@@ -805,6 +1003,19 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
           }}
           onPointerDown={(e) => {
             if (e.button === 2) return;
+            if (marqueeMode || e.shiftKey) {
+              setDragState({
+                kind: "marquee",
+                startClientX: e.clientX,
+                startClientY: e.clientY,
+                curClientX: e.clientX,
+                curClientY: e.clientY,
+              });
+              return;
+            }
+            if (selectedItems.length > 1) {
+              onSelectItem(null, false);
+            }
             setDragState({ kind: "playhead" });
             onSeek(clientXToTime(e.clientX));
           }}
@@ -877,8 +1088,7 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
                 visualAddonLanes.map(({ item, lane }) => {
                   const len = Math.max(0.4, item.end - item.start);
                   const widthPct = Math.max(2.5, (len / timelineSpan) * 100);
-                  const isSel =
-                    selectedItem?.kind === item.kind && selectedItem?.id === item.id;
+                  const isSel = isTimelineSelected(item.kind, item.id);
                   const srcAnim =
                     item.kind === "element"
                       ? elements.find((e) => e.id === item.id)?.animation
@@ -888,6 +1098,8 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
                     <div
                       key={`${item.kind}-${item.id}`}
                       data-testid={`addon-bar-${item.id}`}
+                      data-tl-kind={item.kind}
+                      data-tl-id={item.id}
                       onContextMenu={(e) =>
                         openTimelineContextMenu(
                           e,
@@ -898,7 +1110,9 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
                       onPointerDown={(e) => {
                         if (e.button === 2) return;
                         e.stopPropagation();
-                        onSelectItem({ kind: item.kind, id: item.id });
+                        const additive = e.shiftKey || e.ctrlKey || e.metaKey;
+                        onSelectItem({ kind: item.kind, id: item.id }, additive);
+                        if (additive) return;
                         const t = clientXToTime(e.clientX);
                         setDragState({
                           kind: item.kind === "element" ? "element-move" : "overlay-move",
@@ -987,10 +1201,18 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
               {clips.length > 0 ? (
                 <>
                   {clips.map((clip, idx) => {
-                    const isSel =
-                      selectedItem?.kind === "video" && selectedItem?.id === clip.id;
-                    const clipLeft = toPct(clip.start);
-                    const clipW = `${Math.max(4, (clip.duration / timelineSpan) * 100)}%`;
+                    const isSel = isTimelineSelected("video", clip.id);
+                    const activePreview =
+                      videoTrimPreview && videoTrimPreview.id === clip.id
+                        ? videoTrimPreview
+                        : null;
+                    const dispStart = activePreview ? activePreview.leftSec : clip.start;
+                    const dispDur = activePreview ? activePreview.durSec : clip.duration;
+                    const dispOffset = activePreview
+                      ? activePreview.offsetSec ?? (clip.source_offset || 0)
+                      : clip.source_offset || 0;
+                    const clipLeft = toPct(dispStart);
+                    const clipW = `${Math.max(4, (dispDur / timelineSpan) * 100)}%`;
                     const leftGap = idx > 0 ? 12 : 0;
                     const rightGap = idx < clips.length - 1 ? 12 : 0;
                     const nextClip = idx < clips.length - 1 ? clips[idx + 1] : null;
@@ -1006,8 +1228,27 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
 
                     return (
                       <React.Fragment key={clip.id}>
+                        {activePreview && activePreview.deltaOffset > 0.05 && (
+                          <div
+                            data-testid="clip-left-cut-preview"
+                            style={{
+                              left: toPct(activePreview.origStart),
+                              width: `${Math.max(
+                                1,
+                                ((activePreview.leftSec - activePreview.origStart) /
+                                  timelineSpan) *
+                                  100
+                              )}%`,
+                            }}
+                            className="pointer-events-none absolute inset-y-1 rounded-l-xl border border-dashed border-amber-400/70 bg-amber-500/20 flex items-center justify-center text-[9px] font-mono text-amber-200 z-10 overflow-hidden"
+                          >
+                            Cut {activePreview.deltaOffset.toFixed(1)}s
+                          </div>
+                        )}
                         <div
                           data-testid={idx === 0 ? "main-video-clip" : `video-clip-${idx}`}
+                          data-tl-kind="video"
+                          data-tl-id={clip.id}
                           onContextMenu={(e) =>
                             openTimelineContextMenu(
                               e,
@@ -1018,17 +1259,47 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
                           onPointerDown={(e) => {
                             if (e.button === 2) return;
                             e.stopPropagation();
-                            onSelectItem({ kind: "video", id: clip.id });
-                            onSeek(clientXToTime(e.clientX));
+                            const additive = e.shiftKey || e.ctrlKey || e.metaKey;
+                            onSelectItem({ kind: "video", id: clip.id }, additive);
+                            if (additive) return;
+                            const clickT = clientXToTime(e.clientX);
+                            if (clips.length > 1) {
+                              setReorderPreview({
+                                id: clip.id,
+                                fromIndex: idx,
+                                dropSlot: idx,
+                                active: false,
+                                clickTime: clickT,
+                              });
+                              setDragState({
+                                kind: "video-reorder",
+                                id: clip.id,
+                                fromIndex: idx,
+                                startClientX: e.clientX,
+                                clickTime: clickT,
+                              });
+                            } else {
+                              onSeek(clickT);
+                            }
                           }}
                           style={{
                             left: `calc(${clipLeft} + ${leftGap}px)`,
                             width: `calc(${clipW} - ${leftGap + rightGap}px)`,
                           }}
-                          title={`${clip.label} (${clip.duration.toFixed(1)}s)${
+                          title={`${clip.label} (${dispDur.toFixed(1)}s)${
                             hasClipAnim ? " • Animated / Transition / FX active" : ""
-                          } — Drag left/right edges to trim clip`}
-                          className={`group/clip absolute inset-y-0 rounded-xl px-3 py-1.5 flex flex-col justify-between overflow-hidden cursor-pointer transition ${
+                          }${
+                            clips.length > 1
+                              ? " — Drag card to reorder slide, or drag edges to trim"
+                              : " — Drag left/right edges to trim clip"
+                          }`}
+                          className={`group/clip absolute inset-y-0 rounded-xl px-3 py-1.5 flex flex-col justify-between overflow-hidden transition ${
+                            reorderPreview?.active && reorderPreview.id === clip.id
+                              ? "opacity-55 scale-[0.98] cursor-grabbing ring-2 ring-sky-400 z-30"
+                              : clips.length > 1
+                              ? "cursor-grab active:cursor-grabbing"
+                              : "cursor-pointer"
+                          } ${
                             isSel
                               ? `bg-white text-zinc-900 ring-2 ring-[#a855f7] border border-white ${
                                   hasClipAnim
@@ -1046,22 +1317,34 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
                             data-testid={`clip-trim-left-${idx}`}
                             onPointerDown={(e) => {
                               e.stopPropagation();
-                              onSelectItem({ kind: "video", id: clip.id });
+                              onSelectItem({ kind: "video", id: clip.id }, false);
                               setDragState({
                                 kind: "video-left",
                                 id: clip.id,
+                                origStart: clip.start,
                                 fixedEnd: clip.start + clip.duration,
+                                origDuration: clip.duration,
+                                origOffset: clip.source_offset || 0,
+                                startClientX: e.clientX,
                               });
                             }}
-                            title="Drag left edge to trim clip duration"
+                            title="Drag left-to-right to crop start of video"
                             className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-[#7c3aed]/35 rounded-l-xl z-20"
                           />
                           <div className="text-[10px] font-medium text-zinc-500 truncate flex items-center gap-1 pointer-events-none">
                             <Film className="w-3 h-3 text-[#7c3aed] shrink-0" />
                             <span className="truncate">{clip.label}</span>
+                            {dispOffset > 0.05 && (
+                              <span
+                                data-testid={`clip-crop-badge-${idx}`}
+                                className="px-1 rounded bg-amber-500/20 text-amber-800 font-mono text-[8px] shrink-0"
+                              >
+                                In+{dispOffset.toFixed(1)}s
+                              </span>
+                            )}
                           </div>
                           <div className="text-[11px] font-semibold text-zinc-900 tabular-nums pointer-events-none flex items-center justify-between gap-1">
-                            <span>{clip.duration.toFixed(1)}s</span>
+                            <span>{dispDur.toFixed(1)}s</span>
                             {hasClipAnim && (
                               <span
                                 data-testid={`clip-anim-shadow-${idx}`}
@@ -1076,11 +1359,12 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
                             data-testid={`clip-trim-right-${idx}`}
                             onPointerDown={(e) => {
                               e.stopPropagation();
-                              onSelectItem({ kind: "video", id: clip.id });
+                              onSelectItem({ kind: "video", id: clip.id }, false);
                               setDragState({
                                 kind: "video-right",
                                 id: clip.id,
                                 fixedStart: clip.start,
+                                origOffset: clip.source_offset || 0,
                               });
                             }}
                             title="Drag right edge to trim clip duration"
@@ -1115,6 +1399,28 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
                       </React.Fragment>
                     );
                   })}
+
+                  {/* Drop Slot Indicator when dragging slide horizontally */}
+                  {reorderPreview?.active && (
+                    <div
+                      data-testid="clip-drop-indicator"
+                      style={{
+                        left: toPct(
+                          reorderPreview.dropSlot >= clips.length
+                            ? clipsEndSec
+                            : clips[reorderPreview.dropSlot]?.start ?? 0
+                        ),
+                      }}
+                      className="pointer-events-none absolute -top-2 -bottom-1 w-1 -translate-x-1/2 rounded-full bg-sky-400 shadow-[0_0_12px_rgba(56,189,248,0.95)] z-40"
+                    >
+                      <span className="absolute -top-4 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded bg-sky-500 text-[9px] font-semibold text-white whitespace-nowrap shadow">
+                        Slide{" "}
+                        {reorderPreview.dropSlot > reorderPreview.fromIndex
+                          ? reorderPreview.dropSlot
+                          : reorderPreview.dropSlot + 1}
+                      </span>
+                    </div>
+                  )}
 
                   {/* Inline "+" Square Button immediately after last clip */}
                   <button
@@ -1185,47 +1491,6 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
                   OUT: {transition.outro_transition}
                 </span>
               )}
-
-              {clips.length > 0 && (
-                <>
-                  {/* Clean Trim Range Indicator Line & Edge Handles (no dark card overlay!) */}
-                  {(trimStart > 0.02 || effectiveTrimEnd < safeDuration - 0.02) && (
-                    <div
-                      style={{
-                        left: `${trimStartPct}%`,
-                        width: `${Math.max(1, trimEndPct - trimStartPct)}%`,
-                      }}
-                      className="pointer-events-none absolute -bottom-1 h-[3px] rounded-full bg-[#a855f7] z-20"
-                    />
-                  )}
-
-                  <div
-                    role="slider"
-                    aria-label="Trim Start"
-                    aria-valuenow={trimStart}
-                    style={{ left: `${trimStartPct}%` }}
-                    onPointerDown={(e) => {
-                      e.stopPropagation();
-                      setDragState({ kind: "trim-start" });
-                    }}
-                    title="Drag global Trim In"
-                    className="absolute -bottom-1.5 w-3 h-3 -translate-x-1/2 bg-[#a855f7] hover:bg-white rounded-full cursor-ew-resize z-30 border-2 border-[#101116] opacity-85 group-hover/videorow:opacity-100 transition shadow"
-                  />
-
-                  <div
-                    role="slider"
-                    aria-label="Trim End"
-                    aria-valuenow={effectiveTrimEnd}
-                    style={{ left: `${trimEndPct}%` }}
-                    onPointerDown={(e) => {
-                      e.stopPropagation();
-                      setDragState({ kind: "trim-end" });
-                    }}
-                    title="Drag global Trim Out"
-                    className="absolute -bottom-1.5 w-3 h-3 -translate-x-1/2 bg-[#a855f7] hover:bg-white rounded-full cursor-ew-resize z-30 border-2 border-[#101116] opacity-85 group-hover/videorow:opacity-100 transition shadow"
-                  />
-                </>
-              )}
             </div>
 
             {/* Row 3 (When captions exist): Clean Purple Caption Pills */}
@@ -1244,8 +1509,7 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
                       100
                   );
                   const isActive = currentTime >= cap.start && currentTime <= cap.end;
-                  const isSelected =
-                    selectedItem?.kind === "caption" && selectedItem?.id === cap.id;
+                  const isSelected = isTimelineSelected("caption", cap.id);
                   const capAnim = subtitleAnimation;
                   const hasCapAnim = Boolean(capAnim && capAnim !== "none");
 
@@ -1254,6 +1518,8 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
                       key={cap.id}
                       data-lane={lane}
                       data-testid={`timeline-caption-${cap.id}`}
+                      data-tl-kind="caption"
+                      data-tl-id={cap.id}
                       onContextMenu={(e) =>
                         openTimelineContextMenu(
                           e,
@@ -1264,7 +1530,9 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
                       onPointerDown={(e) => {
                         if (e.button === 2) return;
                         e.stopPropagation();
-                        onSelectItem({ kind: "caption", id: cap.id });
+                        const additive = e.shiftKey || e.ctrlKey || e.metaKey;
+                        onSelectItem({ kind: "caption", id: cap.id }, additive);
+                        if (additive) return;
                         const t = clientXToTime(e.clientX);
                         setDragState({
                           kind: "caption-move",
@@ -1370,12 +1638,13 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
                       4,
                       (Math.min(safeDuration, m.duration) / timelineSpan) * 100
                     );
-                    const isSel =
-                      selectedItem?.kind === "music" && selectedItem?.id === m.id;
+                    const isSel = isTimelineSelected("music", m.id);
                     return (
                       <div
                         key={m.id}
                         data-testid={`music-bar-${m.id}`}
+                        data-tl-kind="music"
+                        data-tl-id={m.id}
                         onContextMenu={(e) =>
                           openTimelineContextMenu(
                             e,
@@ -1386,7 +1655,9 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
                         onPointerDown={(e) => {
                           if (e.button === 2) return;
                           e.stopPropagation();
-                          onSelectItem({ kind: "music", id: m.id });
+                          const additive = e.shiftKey || e.ctrlKey || e.metaKey;
+                          onSelectItem({ kind: "music", id: m.id }, additive);
+                          if (additive) return;
                           const t = clientXToTime(e.clientX);
                           setDragState({
                             kind: "music-move",
@@ -1446,12 +1717,13 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
                       3,
                       (Math.max(1.2, vo.duration || 2.5) / timelineSpan) * 100
                     );
-                    const isSel =
-                      selectedItem?.kind === "voiceover" && selectedItem?.id === vo.id;
+                    const isSel = isTimelineSelected("voiceover", vo.id);
                     return (
                       <div
                         key={vo.id}
                         data-testid={`vo-bar-${vo.id}`}
+                        data-tl-kind="voiceover"
+                        data-tl-id={vo.id}
                         onContextMenu={(e) =>
                           openTimelineContextMenu(
                             e,
@@ -1462,7 +1734,9 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
                         onPointerDown={(e) => {
                           if (e.button === 2) return;
                           e.stopPropagation();
-                          onSelectItem({ kind: "voiceover", id: vo.id });
+                          const additive = e.shiftKey || e.ctrlKey || e.metaKey;
+                          onSelectItem({ kind: "voiceover", id: vo.id }, additive);
+                          if (additive) return;
                           const t = clientXToTime(e.clientX);
                           setDragState({
                             kind: "voiceover-move",
@@ -1596,21 +1870,85 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
                 </button>
               )}
 
-              {contextMenu.item.kind === "caption" && (
-                <button
-                  type="button"
-                  data-testid="tl-ctx-split"
-                  onClick={() => {
-                    onSeek(contextMenu.time);
-                    onSplitCaptionAtPlayhead(contextMenu.time);
-                    setContextMenu(null);
-                  }}
-                  className="w-full px-2 py-1.5 rounded-lg hover:bg-white/10 text-left text-zinc-200 flex items-center gap-2"
-                >
-                  <Scissors className="w-3 h-3 text-amber-400" />
-                  Split Caption
-                </button>
-              )}
+              {contextMenu.item.kind === "video" &&
+                clips.length > 1 &&
+                (() => {
+                  const ctxClipIdx = clips.findIndex(
+                    (c) => c.id === contextMenu.item?.id
+                  );
+                  if (ctxClipIdx === -1) return null;
+                  const cid = contextMenu.item.id;
+                  return (
+                    <div className="border-t border-white/[0.07] pt-1 mt-0.5 space-y-0.5">
+                      <div className="flex gap-1">
+                        <button
+                          type="button"
+                          data-testid="tl-ctx-slide-left"
+                          disabled={ctxClipIdx === 0}
+                          onClick={() => {
+                            onReorderClip?.(cid, ctxClipIdx - 1);
+                            setContextMenu(null);
+                          }}
+                          className="flex-1 px-2 py-1 rounded bg-[#111317] hover:bg-white/10 disabled:opacity-30 text-zinc-200 flex items-center justify-center gap-1"
+                        >
+                          <ArrowLeft className="w-3 h-3" /> Left
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="tl-ctx-slide-right"
+                          disabled={ctxClipIdx >= clips.length - 1}
+                          onClick={() => {
+                            onReorderClip?.(cid, ctxClipIdx + 1);
+                            setContextMenu(null);
+                          }}
+                          className="flex-1 px-2 py-1 rounded bg-[#111317] hover:bg-white/10 disabled:opacity-30 text-zinc-200 flex items-center justify-center gap-1"
+                        >
+                          Right <ArrowRight className="w-3 h-3" />
+                        </button>
+                      </div>
+                      <div className="flex gap-1">
+                        <button
+                          type="button"
+                          data-testid="tl-ctx-slide-first"
+                          disabled={ctxClipIdx === 0}
+                          onClick={() => {
+                            onReorderClip?.(cid, 0);
+                            setContextMenu(null);
+                          }}
+                          className="flex-1 px-2 py-1 rounded bg-[#111317] hover:bg-white/10 disabled:opacity-30 text-[10px] text-sky-300 text-center"
+                        >
+                          Move to Start
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="tl-ctx-slide-last"
+                          disabled={ctxClipIdx >= clips.length - 1}
+                          onClick={() => {
+                            onReorderClip?.(cid, clips.length - 1);
+                            setContextMenu(null);
+                          }}
+                          className="flex-1 px-2 py-1 rounded bg-[#111317] hover:bg-white/10 disabled:opacity-30 text-[10px] text-sky-300 text-center"
+                        >
+                          Move to End
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+              <button
+                type="button"
+                data-testid="tl-ctx-split"
+                onClick={() => {
+                  onSeek(contextMenu.time);
+                  onSplitCaptionAtPlayhead(contextMenu.time);
+                  setContextMenu(null);
+                }}
+                className="w-full px-2 py-1.5 rounded-lg hover:bg-white/10 text-left text-zinc-200 flex items-center gap-2"
+              >
+                <Scissors className="w-3 h-3 text-amber-400" />
+                Split Selected
+              </button>
 
               {onFocusItemTab && (
                 <button
@@ -1694,28 +2032,6 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
           <div className="border-t border-white/[0.07] pt-0.5 mt-0.5 flex gap-1">
             <button
               type="button"
-              data-testid="tl-ctx-trim-in"
-              onClick={() => {
-                onTrimChange(Math.min(contextMenu.time, effectiveTrimEnd - 0.3), effectiveTrimEnd);
-                setContextMenu(null);
-              }}
-              className="flex-1 py-1 rounded bg-[#111317] hover:bg-white/10 text-[10px] text-zinc-300 text-center"
-            >
-              Set In
-            </button>
-            <button
-              type="button"
-              data-testid="tl-ctx-trim-out"
-              onClick={() => {
-                onTrimChange(trimStart, Math.max(trimStart + 0.3, Math.min(safeDuration, contextMenu.time)));
-                setContextMenu(null);
-              }}
-              className="flex-1 py-1 rounded bg-[#111317] hover:bg-white/10 text-[10px] text-zinc-300 text-center"
-            >
-              Set Out
-            </button>
-            <button
-              type="button"
               data-testid="tl-ctx-add-slide"
               onClick={() => {
                 onAddSlide5s();
@@ -1723,10 +2039,24 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
               }}
               className="flex-1 py-1 rounded bg-[#0075ff]/25 hover:bg-[#0075ff]/40 text-[10px] text-sky-200 text-center"
             >
-              +5s
+              +5s Slide
             </button>
           </div>
         </div>
+      )}
+
+      {/* Multi-Select Marquee Box Overlay */}
+      {dragState?.kind === "marquee" && (
+        <div
+          data-testid="timeline-marquee-box"
+          style={{
+            left: `${Math.min(dragState.startClientX, dragState.curClientX)}px`,
+            top: `${Math.min(dragState.startClientY, dragState.curClientY)}px`,
+            width: `${Math.abs(dragState.curClientX - dragState.startClientX)}px`,
+            height: `${Math.abs(dragState.curClientY - dragState.startClientY)}px`,
+          }}
+          className="fixed z-50 pointer-events-none rounded border border-sky-400 bg-sky-500/20"
+        />
       )}
     </section>
   );

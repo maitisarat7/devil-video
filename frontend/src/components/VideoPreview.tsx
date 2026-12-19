@@ -17,6 +17,7 @@ import {
   SkipBack,
   SkipForward,
   Sparkles,
+  Square,
   Trash2,
   Ungroup,
   Volume2,
@@ -83,6 +84,7 @@ interface VideoPreviewProps {
   onChangeCanvasSize?: (width: number, height: number) => void;
   onChangeElements: (elements: ShapeElementItem[]) => void;
   onChangeOverlays: (overlays: OverlayItem[]) => void;
+  onAddOverlayAsNextSlide?: (overlayId: string) => void;
   onChangeDrawStrokes: (strokes: DrawStrokeItem[]) => void;
   onChangeWatermarkRemovals: (regions: WatermarkRemovalRegion[]) => void;
   onChangeBrandWatermark: (wm: BrandWatermarkConfig) => void;
@@ -299,6 +301,7 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
   onChangeCanvasSize,
   onChangeElements,
   onChangeOverlays,
+  onAddOverlayAsNextSlide,
   onChangeDrawStrokes,
   onChangeWatermarkRemovals,
   onChangeBrandWatermark,
@@ -310,7 +313,7 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
   const [vidNativeDur, setVidNativeDur] = useState<number | null>(null);
   const [stageHeight, setStageHeight] = useState(400);
   const [muted, setMuted] = useState(false);
-  const [loopTrim, setLoopTrim] = useState(true);
+  const [loopTrim, setLoopTrim] = useState(false);
   const [dragTarget, setDragTarget] = useState<DragTarget>(null);
   const [activeStroke, setActiveStroke] = useState<DrawStrokeItem | null>(null);
   const [captionSelectedOnCanvas, setCaptionSelectedOnCanvas] = useState(false);
@@ -324,6 +327,8 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
   const lastPlayEmitRef = useRef(currentTime);
   const suppressSeekUpdateRef = useRef(false);
   const prevClipIdRef = useRef<string | null>(null);
+  const prevIsPlayingVideoRef = useRef(isPlaying);
+  const prevIsPlayingRafRef = useRef(isPlaying);
   const loopTrimRef = useRef(loopTrim);
   loopTrimRef.current = loopTrim;
   const trimStartRef = useRef(project.trim_start || 0);
@@ -422,12 +427,14 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
   }, [videoSrc, activeClip?.sample_scene, videoStillActive, clipLocalSec]);
 
   useEffect(() => {
+    const justStarted = isPlaying && !prevIsPlayingVideoRef.current;
+    prevIsPlayingVideoRef.current = isPlaying;
     const vid = videoRef.current;
     if (!vid || !videoSrc) return;
     if (isPlaying) {
       const startFloor = project.trim_start || 0;
       const endCeil = trimEnd || project.metadata.duration || vid.duration || 5;
-      if (currentTime >= endCeil - 0.05 || currentTime < startFloor) {
+      if (justStarted && (currentTime >= endCeil - 0.05 || currentTime < startFloor)) {
         const clipStart = activeClip?.start ?? 0;
         const sourceTime = activeClip
           ? getClipSourceTime(activeClip, Math.max(0, startFloor - clipStart))
@@ -502,7 +509,29 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
   }, [currentTime, isPlaying, project.overlays]);
 
   useEffect(() => {
+    const justStarted = isPlaying && !prevIsPlayingRafRef.current;
+    prevIsPlayingRafRef.current = isPlaying;
     if ((videoSrc && videoStillActive) || !isPlaying) return;
+    const endCeilInit = project.trim_end || project.metadata.duration || 5;
+    const startFloorInit = trimStartRef.current;
+    if (justStarted && (playheadRef.current >= endCeilInit - 0.05 || playheadRef.current < startFloorInit)) {
+      playheadRef.current = startFloorInit;
+      lastPlayEmitRef.current = startFloorInit;
+      onTimeUpdate(startFloorInit);
+    } else if (playheadRef.current >= endCeilInit) {
+      if (loopTrimRef.current) {
+        playheadRef.current = startFloorInit;
+        lastPlayEmitRef.current = startFloorInit;
+        onTimeUpdate(startFloorInit);
+      } else {
+        playheadRef.current = endCeilInit;
+        lastPlayEmitRef.current = endCeilInit;
+        onTimeUpdate(endCeilInit);
+        onPlayingChange(false);
+        return;
+      }
+    }
+
     let last = performance.now();
     let rafId = 0;
 
@@ -540,6 +569,43 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
     onTimeUpdate,
     onPlayingChange,
   ]);
+
+  const handleTogglePlay = () => {
+    const startFloor = project.trim_start || 0;
+    const endCeil = trimEnd || project.metadata.duration || 5;
+    if (!isPlaying && (currentTime >= endCeil - 0.05 || currentTime < startFloor)) {
+      playheadRef.current = startFloor;
+      lastPlayEmitRef.current = startFloor;
+      onSeek(startFloor);
+      if (videoRef.current) {
+        const clipStart = activeClip?.start ?? 0;
+        suppressSeekUpdateRef.current = true;
+        videoRef.current.currentTime = activeClip
+          ? getClipSourceTime(activeClip, Math.max(0, startFloor - clipStart))
+          : Math.max(0, startFloor - clipStart);
+      }
+    }
+    onPlayingChange(!isPlaying);
+  };
+
+  const handleStopPlayback = () => {
+    const startFloor = project.trim_start || 0;
+    onPlayingChange(false);
+    if (videoRef.current) {
+      videoRef.current.pause();
+      const clipStart = activeClip?.start ?? 0;
+      suppressSeekUpdateRef.current = true;
+      videoRef.current.currentTime = activeClip
+        ? getClipSourceTime(activeClip, Math.max(0, startFloor - clipStart))
+        : Math.max(0, startFloor - clipStart);
+    }
+    overlayVideoRefs.current.forEach((ovVid) => {
+      ovVid.pause();
+    });
+    playheadRef.current = startFloor;
+    lastPlayEmitRef.current = startFloor;
+    onSeek(startFloor);
+  };
 
   const toStagePct = (clientX: number, clientY: number): [number, number] => {
     const el = stageRef.current;
@@ -1411,15 +1477,23 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
                       ? getClipTimelineTime(activeClip, v.currentTime)
                       : v.currentTime;
                     const t = clipStart + clipOffset;
-                    if (loopTrim && trimEnd > project.trim_start && t >= trimEnd) {
+                    if (trimEnd > project.trim_start && t >= trimEnd - 0.02) {
                       const startFloor = project.trim_start || 0;
-                      suppressSeekUpdateRef.current = true;
-                      v.currentTime = activeClip
-                        ? getClipSourceTime(activeClip, Math.max(0, startFloor - clipStart))
-                        : Math.max(0, startFloor - clipStart);
-                      playheadRef.current = startFloor;
-                      lastPlayEmitRef.current = startFloor;
-                      onTimeUpdate(startFloor);
+                      if (loopTrim) {
+                        suppressSeekUpdateRef.current = true;
+                        v.currentTime = activeClip
+                          ? getClipSourceTime(activeClip, Math.max(0, startFloor - clipStart))
+                          : Math.max(0, startFloor - clipStart);
+                        playheadRef.current = startFloor;
+                        lastPlayEmitRef.current = startFloor;
+                        onTimeUpdate(startFloor);
+                      } else {
+                        v.pause();
+                        playheadRef.current = trimEnd;
+                        lastPlayEmitRef.current = trimEnd;
+                        onTimeUpdate(trimEnd);
+                        onPlayingChange(false);
+                      }
                       return;
                     }
                     if (t < lastPlayEmitRef.current - 0.08) return;
@@ -1463,6 +1537,10 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
                       onTimeUpdate(startFloor);
                       return;
                     }
+                    const finalTime = trimEnd || project.metadata.duration || 5;
+                    playheadRef.current = finalTime;
+                    lastPlayEmitRef.current = finalTime;
+                    onTimeUpdate(finalTime);
                     onPlayingChange(false);
                   }}
                   className={`relative z-[1] w-full h-full object-contain transition-opacity duration-150 ${
@@ -1486,6 +1564,20 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
                     className="relative z-[1] w-full h-full object-contain"
                   />
                 )}
+              </>
+            ) : activeClip?.image_url ? (
+              <>
+                <div
+                  data-testid="canvas-post-video-bg"
+                  style={{ backgroundColor: activeClip?.bg_color || "#0b0d12" }}
+                  className="absolute inset-0 z-0"
+                />
+                <img
+                  data-testid="clip-image-slide"
+                  src={activeClip.image_url}
+                  alt={activeClip.label}
+                  className="relative z-[1] w-full h-full object-contain pointer-events-none select-none"
+                />
               </>
             ) : bgOverlays.length === 0 ? (
               <div
@@ -2570,6 +2662,20 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
                     <Expand className="w-3.5 h-3.5 text-emerald-300" />
                     Fit Full Screen (100%)
                   </button>
+                  {onAddOverlayAsNextSlide && (
+                    <button
+                      type="button"
+                      data-testid="ctx-image-to-slide-btn"
+                      onClick={() => {
+                        onAddOverlayAsNextSlide(targetId);
+                        setContextMenu(null);
+                      }}
+                      className="w-full px-2 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-left text-[11px] text-sky-200 flex items-center gap-2"
+                    >
+                      <Layers className="w-3.5 h-3.5 text-sky-300" />
+                      Add Image as Next Slide
+                    </button>
+                  )}
                 </div>
               );
             })()}
@@ -2667,7 +2773,8 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => onPlayingChange(!isPlaying)}
+              data-testid="transport-play-btn"
+              onClick={handleTogglePlay}
               className="w-7 h-7 rounded-full hover:bg-white/10 text-white flex items-center justify-center transition"
               title="Play / Pause (Space)"
             >
@@ -2676,6 +2783,15 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
               ) : (
                 <Play className="w-4 h-4 fill-current ml-0.5" />
               )}
+            </button>
+            <button
+              type="button"
+              data-testid="transport-stop-btn"
+              onClick={handleStopPlayback}
+              className="w-7 h-7 rounded-full hover:bg-rose-500/20 text-rose-300 hover:text-rose-200 flex items-center justify-center transition"
+              title="Stop Playback"
+            >
+              <Square className="w-3.5 h-3.5 fill-current" />
             </button>
             <button
               type="button"
