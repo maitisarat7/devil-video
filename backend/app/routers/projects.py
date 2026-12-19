@@ -8,10 +8,16 @@ import uuid
 from pathlib import Path
 from typing import Iterator, Literal
 
-from fastapi import APIRouter, File, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import StreamingResponse
 
-from app.config import UPLOADS_DIR, detect_bengali_fonts, ensure_directories
+from app.config import (
+    UPLOADS_DIR,
+    detect_bengali_fonts,
+    ensure_directories,
+    r2_configured,
+)
+from app.dependencies.auth import check_storage_quota, get_current_user
 from app.models import (
     BlankProjectRequest,
     CaptionSegment,
@@ -19,21 +25,23 @@ from app.models import (
     ProjectPatch,
     ProjectSummary,
     SubtitleStyle,
+    UserProfile,
     VideoClipItem,
     VideoMetadata,
 )
+from app.services import database_service, r2_service
 from app.services.ffmpeg_service import generate_sample_clip, probe_video
 from app.services.storage import (
-    delete_project,
-    get_project,
-    list_projects,
     resolve_media_path,
     sanitize_filename,
-    save_project,
     utc_now_iso,
 )
 
-router = APIRouter(prefix="/api", tags=["projects"])
+router = APIRouter(
+    prefix="/api",
+    tags=["projects"],
+    dependencies=[Depends(get_current_user)],
+)
 
 
 def _default_font_family() -> str:
@@ -41,24 +49,63 @@ def _default_font_family() -> str:
     return fonts[0]["family"] if fonts else "Nirmala UI"
 
 
+def _persist_project(project: Project, user: UserProfile) -> Project:
+    persisted = database_service.upsert_user_project(project, user.id)
+    database_service.record_project_history(persisted, user.id)
+    return persisted
+
+
+def _new_project_id() -> str:
+    return str(uuid.uuid4())
+
+
 @router.get("/projects", response_model=list[ProjectSummary])
-def api_list_projects():
-    return list_projects()
+def api_list_projects(user: UserProfile = Depends(get_current_user)):
+    return database_service.list_user_projects(user.id)
 
 
 @router.post("/projects/upload", response_model=Project)
-async def api_upload_project(file: UploadFile = File(...)):
+async def api_upload_project(
+    file: UploadFile = File(...),
+    original_name: str = Form(default=""),
+    user: UserProfile = Depends(get_current_user),
+):
     ensure_directories()
     if not file.filename:
         raise HTTPException(status_code=400, detail="Missing filename in upload.")
 
-    project_id = f"proj_{uuid.uuid4().hex[:10]}"
+    project_id = _new_project_id()
     safe_name = sanitize_filename(file.filename)
     stored_filename = f"{project_id}_{safe_name}"
     dest_path = UPLOADS_DIR / stored_filename
+    mime_type = file.content_type or mimetypes.guess_type(safe_name)[0] or "video/mp4"
 
     with dest_path.open("wb") as out_file:
         shutil.copyfileobj(file.file, out_file)
+
+    file_size = dest_path.stat().st_size
+    try:
+        check_storage_quota(user, file_size)
+    except HTTPException:
+        dest_path.unlink(missing_ok=True)
+        raise
+
+    r2_key = r2_service.build_r2_key(user.id, stored_filename)
+    try:
+        if r2_configured():
+            r2_service.upload_file_to_r2(dest_path, r2_key, mime_type=mime_type)
+        database_service.record_media_asset(
+            user_id=user.id,
+            r2_key=r2_key,
+            file_size_bytes=file_size,
+            mime_type=mime_type,
+            original_name=original_name or file.filename,
+        )
+    except ValueError as exc:
+        dest_path.unlink(missing_ok=True)
+        if r2_configured():
+            r2_service.delete_object_from_r2(r2_key)
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
 
     try:
         metadata = probe_video(dest_path)
@@ -91,14 +138,17 @@ async def api_upload_project(file: UploadFile = File(...)):
             )
         ],
     )
-    return save_project(project)
+    return _persist_project(project, user)
 
 
 @router.post("/projects/blank", response_model=Project)
-def api_create_blank_project(payload: BlankProjectRequest):
+def api_create_blank_project(
+    payload: BlankProjectRequest,
+    user: UserProfile = Depends(get_current_user),
+):
     """Create a completely blank timeline project with the chosen canvas size."""
     ensure_directories()
-    project_id = f"proj_{uuid.uuid4().hex[:10]}"
+    project_id = _new_project_id()
     now = utc_now_iso()
     project = Project(
         id=project_id,
@@ -124,14 +174,14 @@ def api_create_blank_project(payload: BlankProjectRequest):
         clips=[],
         is_demo=False,
     )
-    return save_project(project)
+    return _persist_project(project, user)
 
 
 @router.post("/projects/demo", response_model=Project)
-def api_create_demo_project():
+def api_create_demo_project(user: UserProfile = Depends(get_current_user)):
     """Create a bilingual (Bengali + English) demo project with 5s default slide."""
     ensure_directories()
-    project_id = f"demo_{uuid.uuid4().hex[:8]}"
+    project_id = _new_project_id()
     clip_filename = f"{project_id}_sample.mp4"
     clip_path = UPLOADS_DIR / clip_filename
     generated = generate_sample_clip(clip_path, duration=5.0)
@@ -185,27 +235,29 @@ def api_create_demo_project():
         ],
         is_demo=not generated,
     )
-    return save_project(project)
+    return _persist_project(project, user)
 
 
 @router.get("/projects/{project_id}", response_model=Project)
-def api_get_project(project_id: str):
-    try:
-        return get_project(project_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+def api_get_project(
+    project_id: str,
+    user: UserProfile = Depends(get_current_user),
+):
+    found = database_service.get_user_project(project_id, user.id)
+    if found is None:
+        raise HTTPException(status_code=404, detail=f"Project {project_id!r} not found")
+    return found
 
 
 @router.patch("/projects/{project_id}", response_model=Project)
-def api_patch_project(project_id: str, patch: ProjectPatch):
-    try:
-        project = get_project(project_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+def api_patch_project(
+    project_id: str,
+    patch: ProjectPatch,
+    user: UserProfile = Depends(get_current_user),
+):
+    project = database_service.get_user_project(project_id, user.id)
+    if project is None:
+        raise HTTPException(status_code=404, detail=f"Project {project_id!r} not found")
 
     if patch.name is not None:
         project.name = patch.name.strip() or project.name
@@ -221,6 +273,8 @@ def api_patch_project(project_id: str, patch: ProjectPatch):
         project.subtitle_style = patch.subtitle_style
     if patch.transition is not None:
         project.transition = patch.transition
+    if patch.video_effect is not None:
+        project.video_effect = patch.video_effect
     if patch.canvas_transform is not None:
         project.canvas_transform = patch.canvas_transform
     if patch.captions is not None:
@@ -248,16 +302,18 @@ def api_patch_project(project_id: str, patch: ProjectPatch):
     if project.trim_end > 0 and project.trim_start >= project.trim_end:
         raise HTTPException(status_code=422, detail="trim_start must be less than trim_end.")
 
-    return save_project(project)
+    return _persist_project(project, user)
 
 
 @router.post("/projects/{project_id}/revert-source", response_model=Project)
-def api_revert_source(project_id: str):
+def api_revert_source(
+    project_id: str,
+    user: UserProfile = Depends(get_current_user),
+):
     """Revert active clip back to the original uploaded video (undo silence cut)."""
-    try:
-        project = get_project(project_id)
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    project = database_service.get_user_project(project_id, user.id)
+    if project is None:
+        raise HTTPException(status_code=404, detail=f"Project {project_id!r} not found")
 
     if not project.source_filename:
         raise HTTPException(status_code=400, detail="Project has no source media file.")
@@ -274,25 +330,56 @@ def api_revert_source(project_id: str):
         project.trim_end = project.metadata.duration
     except RuntimeError:
         pass
-    return save_project(project)
+    return _persist_project(project, user)
 
 
 @router.post("/projects/{project_id}/asset")
-async def api_upload_asset(project_id: str, file: UploadFile = File(...)):
-    """Upload a local music MP3/WAV or overlay PNG/JPG asset into uploads/."""
+async def api_upload_asset(
+    project_id: str,
+    file: UploadFile = File(...),
+    original_name: str = Form(default=""),
+    user: UserProfile = Depends(get_current_user),
+):
+    """Upload a user's audio, image, or video media asset."""
     ensure_directories()
-    try:
-        get_project(project_id)
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if database_service.get_user_project(project_id, user.id) is None:
+        raise HTTPException(status_code=404, detail=f"Project {project_id!r} not found")
 
     if not file.filename:
         raise HTTPException(status_code=400, detail="Missing filename.")
     safe_name = sanitize_filename(file.filename)
     stored_filename = f"{project_id}_{uuid.uuid4().hex[:6]}_{safe_name}"
     dest = UPLOADS_DIR / stored_filename
+    mime_type = file.content_type or mimetypes.guess_type(safe_name)[0] or "application/octet-stream"
     with dest.open("wb") as out:
         shutil.copyfileobj(file.file, out)
+
+    file_size = dest.stat().st_size
+    try:
+        check_storage_quota(user, file_size)
+    except HTTPException:
+        dest.unlink(missing_ok=True)
+        raise
+
+    public_url = f"/api/media/uploads/{stored_filename}"
+    r2_key = r2_service.build_r2_key(user.id, stored_filename)
+    try:
+        if r2_configured():
+            uploaded_url = r2_service.upload_file_to_r2(dest, r2_key, mime_type=mime_type)
+            if uploaded_url:
+                public_url = uploaded_url
+        database_service.record_media_asset(
+            user_id=user.id,
+            r2_key=r2_key,
+            file_size_bytes=file_size,
+            mime_type=mime_type,
+            original_name=original_name or file.filename,
+        )
+    except ValueError as exc:
+        dest.unlink(missing_ok=True)
+        if r2_configured():
+            r2_service.delete_object_from_r2(r2_key)
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
 
     duration = 0.0
     try:
@@ -302,19 +389,19 @@ async def api_upload_asset(project_id: str, file: UploadFile = File(...)):
         pass
     return {
         "filename": stored_filename,
-        "url": f"/api/media/uploads/{stored_filename}",
+        "url": public_url,
         "duration": duration,
     }
 
 
 @router.delete("/projects/{project_id}")
-def api_delete_project(project_id: str):
-    try:
-        delete_project(project_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+def api_delete_project(
+    project_id: str,
+    user: UserProfile = Depends(get_current_user),
+):
+    if database_service.get_user_project(project_id, user.id) is None:
+        raise HTTPException(status_code=404, detail=f"Project {project_id!r} not found")
+    database_service.delete_user_project(project_id, user.id)
     return {"deleted": project_id}
 
 
@@ -331,8 +418,21 @@ def _iter_file_range(path: Path, start: int, end: int, chunk_size: int = 1024 * 
 
 
 @router.get("/media/{folder}/{filename}")
-def api_stream_media(folder: Literal["uploads", "outputs"], filename: str, request: Request):
+def api_stream_media(
+    folder: Literal["uploads", "outputs"],
+    filename: str,
+    request: Request,
+    user: UserProfile = Depends(get_current_user),
+):
     """Stream local video/output files with HTTP 206 byte-range support for HTML5 seeking."""
+    allowed_files = database_service.list_user_project_files(user.id)
+    allowed_files.update(
+        Path(asset.r2_key).name
+        for asset in database_service.list_media_assets(user.id)
+    )
+    if Path(filename).name != filename or filename not in allowed_files:
+        raise HTTPException(status_code=404, detail="Media file not found.")
+
     try:
         file_path = resolve_media_path(folder, filename)
     except ValueError as exc:

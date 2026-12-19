@@ -1,6 +1,11 @@
 import { FONT_WEIGHT_VARIANTS } from "../data/catalog";
 import type { Project, ShapeElementItem } from "../types/studio";
+import { drawAnimatedSampleScene } from "./sampleMediaGen";
 import { buildSrtContent, hexToRgba } from "./time";
+import {
+  evaluateOverlayKeyframes,
+  getClipSourceTime,
+} from "./timelineAnimation";
 
 export interface ClientExportOutput {
   videoUrl: string;
@@ -12,7 +17,7 @@ export interface ClientExportOutput {
 
 async function seekVideoFrame(video: HTMLVideoElement, targetSec: number): Promise<void> {
   const clamped = Math.max(0, Math.min(video.duration || targetSec, targetSec));
-  if (Math.abs(video.currentTime - clamped) < 0.02 && video.readyState >= 2) {
+  if (Math.abs(video.currentTime - clamped) < 0.03 && video.readyState >= 2) {
     return;
   }
   await new Promise<void>((resolve) => {
@@ -25,7 +30,7 @@ async function seekVideoFrame(video: HTMLVideoElement, targetSec: number): Promi
     };
     video.addEventListener("seeked", finish, { once: true });
     video.currentTime = clamped;
-    window.setTimeout(finish, 180);
+    window.setTimeout(finish, 140);
   });
 }
 
@@ -101,14 +106,20 @@ function drawShapeOnCtx(
 
 /**
  * Render the exact edited project (every clip & slide in project.clips, zoom/pan,
- * watermark removal, shape patterns, badge/image/vignette overlays, drawings,
+ * watermark removal, shape patterns, badge/image/video/vignette overlays, drawings,
  * brand watermark, and styled/rotated/weighted Bengali & English subtitles)
  * in-browser via Canvas + MediaRecorder.
  */
 export async function exportProjectInBrowser(
   project: Project,
   localVideoUrl: string | null,
-  options: { burn_subtitles: boolean; include_srt: boolean },
+  options: {
+    burn_subtitles: boolean;
+    include_srt: boolean;
+    format?: "MP4" | "WebM";
+    fps?: number;
+    quality?: string;
+  },
   onProgress?: (pct: number) => void
 ): Promise<ClientExportOutput> {
   // Scale export canvas matching project aspect ratio (up to 1280px max dimension)
@@ -118,13 +129,25 @@ export async function exportProjectInBrowser(
   const width = Math.max(360, Math.round((rawW * scaleDown) / 2) * 2);
   const height = Math.max(360, Math.round((rawH * scaleDown) / 2) * 2);
 
+  const streamCanvas = document.createElement("canvas");
+  streamCanvas.width = width;
+  streamCanvas.height = height;
+  const streamCtx = streamCanvas.getContext("2d");
+  if (!streamCtx) {
+    throw new Error("Canvas 2D context is not available in this browser.");
+  }
+  // Offscreen render buffer: every async seek + draw finishes here BEFORE synchronous blit to streamCanvas (zero flicker)
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext("2d");
   if (!ctx) {
-    throw new Error("Canvas 2D context is not available in this browser.");
+    throw new Error("Offscreen Canvas 2D context is not available in this browser.");
   }
+  const patchCanvas = document.createElement("canvas");
+  patchCanvas.width = width;
+  patchCanvas.height = height;
+  const patchCtx = patchCanvas.getContext("2d");
 
   const trimStart = Math.max(0, project.trim_start || 0);
   const rawDur = project.metadata.duration || 5;
@@ -132,8 +155,9 @@ export async function exportProjectInBrowser(
     project.trim_end > trimStart ? Math.min(rawDur, project.trim_end) : rawDur;
   const totalDur = Math.max(0.5, trimEnd - trimStart);
 
-  // Preload <video> elements per clip in project.clips
+  // Preload <video> elements and image slides per clip in project.clips
   const clipVideos = new Map<string, HTMLVideoElement>();
+  const clipImages = new Map<string, HTMLImageElement>();
   const clipsToLoad =
     project.clips && project.clips.length > 0
       ? project.clips
@@ -152,7 +176,21 @@ export async function exportProjectInBrowser(
 
   await Promise.all(
     clipsToLoad.map(async (clip) => {
+      if (clip.image_url) {
+        const img = new Image();
+        img.crossOrigin = "anonymous";
+        await new Promise<void>((resolve) => {
+          img.onload = () => resolve();
+          img.onerror = () => resolve();
+          img.src = clip.image_url!;
+        });
+        if (img.complete && img.naturalWidth > 0) {
+          clipImages.set(clip.id, img);
+        }
+        return;
+      }
       const src =
+        clip.source_url ||
         clip.localUrl ||
         (clip.filename ? `/api/media/uploads/${encodeURIComponent(clip.filename)}` : "");
       if (!src) return;
@@ -173,15 +211,32 @@ export async function exportProjectInBrowser(
     })
   );
 
-  // Preload image overlays
+  // Preload image and video overlays
   const overlayImages = new Map<string, HTMLImageElement>();
+  const overlayVideos = new Map<string, HTMLVideoElement>();
   await Promise.all(
     project.overlays.map(async (ov) => {
-      if (ov.kind !== "image") return;
+      if (ov.kind !== "image" && ov.kind !== "video") return;
       const src =
         ov.localUrl ||
         (ov.filename ? `/api/media/uploads/${encodeURIComponent(ov.filename)}` : "");
       if (!src) return;
+      if (ov.kind === "video") {
+        const video = document.createElement("video");
+        video.src = src;
+        video.muted = true;
+        video.loop = true;
+        video.playsInline = true;
+        video.crossOrigin = "anonymous";
+        await new Promise<void>((resolve) => {
+          const done = () => resolve();
+          video.onloadeddata = done;
+          video.onerror = done;
+          window.setTimeout(done, 2500);
+        });
+        if (video.readyState >= 2) overlayVideos.set(ov.id, video);
+        return;
+      }
       const img = new Image();
       img.crossOrigin = "anonymous";
       await new Promise<void>((resolve) => {
@@ -195,47 +250,102 @@ export async function exportProjectInBrowser(
     })
   );
 
-  const preferredMimes = [
-    "video/mp4;codecs=avc1",
-    "video/mp4",
-    "video/webm;codecs=vp9",
-    "video/webm;codecs=vp8",
-    "video/webm",
-  ];
-  const mimeType =
+  const wantWebm = options.format === "WebM";
+  const candidateMimes = wantWebm
+    ? ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"]
+    : [
+        "video/mp4;codecs=avc1",
+        "video/mp4",
+        "video/webm;codecs=vp9",
+        "video/webm;codecs=vp8",
+        "video/webm",
+      ];
+  const supportedMimes =
     typeof MediaRecorder !== "undefined"
-      ? preferredMimes.find((m) => MediaRecorder.isTypeSupported(m)) || ""
-      : "";
+      ? candidateMimes.filter((m) => MediaRecorder.isTypeSupported(m))
+      : [];
 
-  if (!mimeType || typeof canvas.captureStream !== "function") {
+  if (supportedMimes.length === 0 || typeof streamCanvas.captureStream !== "function") {
     throw new Error(
       "Browser MediaRecorder is unavailable. Start the FastAPI + FFmpeg backend for MP4 rendering."
     );
   }
 
-  const stream = canvas.captureStream(30);
-  const recorder = new MediaRecorder(stream, {
-    mimeType,
-    videoBitsPerSecond: 3_500_000,
-  });
-  const chunks: BlobPart[] = [];
-  recorder.ondataavailable = (ev) => {
-    if (ev.data && ev.data.size > 0) chunks.push(ev.data);
-  };
+  const fpsNum = Math.max(24, Math.min(60, options.fps || 30));
+  const videoBitsPerSecond =
+    options.quality === "Ultra"
+      ? 6_000_000
+      : options.quality === "Medium"
+      ? 2_000_000
+      : 3_800_000;
 
-  const ext = mimeType.includes("mp4") ? "mp4" : "webm";
-
-  const drawFrame = async (relSec: number) => {
+  const drawFrame = async (relSec: number, allowContinuousPlay = false) => {
     const t = trimStart + relSec;
-    ctx.save();
-    ctx.fillStyle = "#0b0d12";
-    ctx.fillRect(0, 0, width, height);
 
-    // Find active clip at t
+    // 1. Seek or pace active clip video BEFORE touching any canvas pixels (zero blank-frame flicker)
     const activeClip =
       clipsToLoad.find((c) => t >= c.start && t < c.start + c.duration) ??
       clipsToLoad[clipsToLoad.length - 1] ??
       null;
+    const activeVideo = activeClip ? clipVideos.get(activeClip.id) : undefined;
+    const clipTimelineSec = activeClip ? Math.max(0, t - activeClip.start) : t;
+    const clipLocalSec = activeClip
+      ? getClipSourceTime(activeClip, clipTimelineSec)
+      : t;
+    const vidDur =
+      activeVideo && Number.isFinite(activeVideo.duration) && activeVideo.duration > 0
+        ? activeVideo.duration
+        : activeClip?.source_duration ?? Infinity;
+    const videoStillActive = Boolean(
+      activeClip && clipLocalSec < Math.max(0.05, vidDur) - 0.04
+    );
+
+    if (activeVideo && activeClip && videoStillActive) {
+      if (allowContinuousPlay && !(activeClip.speed_curve?.length)) {
+        if (activeVideo.paused) {
+          await seekVideoFrame(activeVideo, clipLocalSec);
+          activeVideo.play().catch(() => {});
+        } else if (Math.abs(activeVideo.currentTime - clipLocalSec) > 0.14) {
+          await seekVideoFrame(activeVideo, clipLocalSec);
+        }
+      } else {
+        if (!activeVideo.paused) activeVideo.pause();
+        await seekVideoFrame(activeVideo, clipLocalSec);
+      }
+    } else if (activeVideo && !activeVideo.paused) {
+      activeVideo.pause();
+    }
+    clipVideos.forEach((vid, id) => {
+      if (activeClip?.id !== id && !vid.paused) {
+        vid.pause();
+      }
+    });
+    for (const overlay of project.overlays) {
+      if (overlay.kind !== "video") continue;
+      const video = overlayVideos.get(overlay.id);
+      if (!video) continue;
+      if (t < overlay.start || t > overlay.end) {
+        video.pause();
+        continue;
+      }
+      const overlayTime = t - overlay.start;
+      if (allowContinuousPlay) {
+        if (video.paused) {
+          await seekVideoFrame(video, overlayTime);
+          video.play().catch(() => undefined);
+        } else if (Math.abs(video.currentTime - overlayTime) > 0.14) {
+          await seekVideoFrame(video, overlayTime);
+        }
+      } else {
+        video.pause();
+        await seekVideoFrame(video, overlayTime);
+      }
+    }
+
+    // 2. Compose full frame onto offscreen canvas (use clip bg_color as canvas background when video has ended)
+    ctx.save();
+    ctx.fillStyle = activeClip?.bg_color || "#0b0d12";
+    ctx.fillRect(0, 0, width, height);
 
     // Apply zoom & pan
     const z = project.canvas_transform.zoom || 1;
@@ -247,17 +357,39 @@ export async function exportProjectInBrowser(
     ctx.scale(z, z);
     ctx.translate(-width / 2, -height / 2);
 
-    const activeVideo = activeClip ? clipVideos.get(activeClip.id) : undefined;
-    if (activeVideo && activeClip) {
-      await seekVideoFrame(activeVideo, t - activeClip.start);
-      // Fit contain preserving aspect ratio inside canvas
+    const vfx = project.video_effect;
+    if (vfx && vfx.effect_id !== "none") {
+      ctx.globalAlpha = vfx.opacity ?? 1;
+      if (vfx.effect_id === "blur") ctx.filter = "blur(4px)";
+      else if (vfx.effect_id === "bw") ctx.filter = "grayscale(1) contrast(1.18)";
+      else if (vfx.effect_id === "sepia") ctx.filter = "sepia(0.88)";
+      else if (vfx.effect_id === "vintage") ctx.filter = "sepia(0.45) contrast(1.12) saturate(1.15)";
+      else if (vfx.effect_id === "dreamy") ctx.filter = "blur(1.5px) brightness(1.12) saturate(1.28)";
+      else if (vfx.effect_id === "light_leak") ctx.filter = "brightness(1.08) saturate(1.25)";
+    }
+
+    // Background-pinned cover images (cover canvas preserving aspect ratio - never stretched)
+    const clipImg = activeClip ? clipImages.get(activeClip.id) : undefined;
+    if (activeVideo && activeClip && videoStillActive) {
+      // Fit contain preserving aspect ratio inside canvas (never stretched)
       const vw = activeVideo.videoWidth || width;
       const vh = activeVideo.videoHeight || height;
       const ratio = Math.min(width / vw, height / vh);
       const dw = vw * ratio;
       const dh = vh * ratio;
       ctx.drawImage(activeVideo, (width - dw) / 2, (height - dh) / 2, dw, dh);
-    } else if (activeClip) {
+    } else if (clipImg && activeClip) {
+      const ratio = Math.min(
+        width / Math.max(1, clipImg.naturalWidth),
+        height / Math.max(1, clipImg.naturalHeight)
+      );
+      const dw = clipImg.naturalWidth * ratio;
+      const dh = clipImg.naturalHeight * ratio;
+      ctx.drawImage(clipImg, (width - dw) / 2, (height - dh) / 2, dw, dh);
+    } else if (activeClip?.sample_scene && videoStillActive) {
+      // Built-in real animated sample video scenes during source_duration
+      drawAnimatedSampleScene(ctx, activeClip.sample_scene, clipLocalSec, width, height);
+    } else if (activeClip && !activeVideo && !clipImg && !activeClip.sample_scene) {
       const grad = ctx.createLinearGradient(0, 0, width, height);
       grad.addColorStop(0, activeClip.bg_color || "#161d2b");
       grad.addColorStop(0.55, "#12151c");
@@ -278,29 +410,31 @@ export async function exportProjectInBrowser(
       ctx.font = `600 ${Math.round(height * 0.03)}px "JetBrains Mono", monospace`;
       ctx.fillText(`${t.toFixed(1)}s / ${trimEnd.toFixed(1)}s`, width / 2, height / 2 + 22);
     }
-    ctx.restore();
 
-    // Watermark removal patches
+    // Watermark removal patches (real video-frame pixel blur / fill inside video transform)
     for (const wm of project.watermark_removals) {
       if (!wm.enabled) continue;
       const wx = (wm.x / 100) * width;
       const wy = (wm.y / 100) * height;
-      const ww = (wm.width / 100) * width;
-      const wh = (wm.height / 100) * height;
+      const ww = Math.max(4, (wm.width / 100) * width);
+      const wh = Math.max(4, (wm.height / 100) * height);
       ctx.save();
       if (wm.mode === "fill") {
         ctx.fillStyle = "rgba(0,0,0,0.92)";
         ctx.fillRect(wx, wy, ww, wh);
-      } else {
+      } else if (patchCtx) {
+        patchCtx.clearRect(0, 0, width, height);
+        patchCtx.drawImage(canvas, 0, 0);
         ctx.beginPath();
         ctx.rect(wx, wy, ww, wh);
         ctx.clip();
         ctx.filter = `blur(${Math.max(4, wm.blur_strength)}px)`;
-        ctx.fillStyle = "rgba(24,24,27,0.72)";
-        ctx.fillRect(wx - 10, wy - 10, ww + 20, wh + 20);
+        ctx.drawImage(patchCanvas, 0, 0);
+        ctx.filter = "none";
       }
       ctx.restore();
     }
+    ctx.restore();
 
     // Elements & Shape Patterns
     for (const el of project.elements) {
@@ -356,8 +490,12 @@ export async function exportProjectInBrowser(
       ctx.restore();
     }
 
-    // Overlays (vignette, image, badge)
-    for (const ov of project.overlays) {
+    // Canvas overlays
+    for (const rawOverlay of project.overlays) {
+      const ov = {
+        ...rawOverlay,
+        ...evaluateOverlayKeyframes(rawOverlay, t - rawOverlay.start),
+      };
       if (t < ov.start || t > ov.end) continue;
       if (ov.kind === "vignette") {
         const vig = ctx.createRadialGradient(
@@ -380,20 +518,34 @@ export async function exportProjectInBrowser(
         ctx.translate(ox, oy);
         ctx.rotate(((ov.rotation || 0) * Math.PI) / 180);
         const img = overlayImages.get(ov.id);
+        const overlayVideo = overlayVideos.get(ov.id);
         if (ov.kind === "image" && img) {
           const iw = (ov.width / 100) * width;
           const ih = iw * (img.naturalHeight / Math.max(1, img.naturalWidth));
           ctx.drawImage(img, -iw / 2, -ih / 2, iw, ih);
+        } else if (ov.kind === "video" && overlayVideo) {
+          const vw = (ov.width / 100) * width;
+          const vh = vw * (overlayVideo.videoHeight / Math.max(1, overlayVideo.videoWidth));
+          ctx.drawImage(overlayVideo, -vw / 2, -vh / 2, vw, vh);
         } else {
-          const fs = Math.max(12, Math.round((ov.width / 18) * 16));
-          ctx.font = `700 ${fs}px "Inter", "Nirmala UI", sans-serif`;
+          const fs = Math.max(12, Math.round((ov.font_size ? ov.font_size * 0.85 : (ov.width / 18) * 16)));
+          const weight = ov.bold === false ? "400" : "700";
+          const italic = ov.italic ? "italic " : "";
+          ctx.font = `${italic}${weight} ${fs}px "${ov.font_family || "Inter"}", "Nirmala UI", sans-serif`;
+          if (ov.shadow_enabled !== false) {
+            ctx.shadowColor = ov.shadow_color || "rgba(0,0,0,0.85)";
+            ctx.shadowBlur = 10;
+            ctx.shadowOffsetY = 2;
+          }
           const metrics = ctx.measureText(ov.label);
           const bw = metrics.width + 24;
           const bh = fs + 16;
-          ctx.fillStyle = ov.bg_color;
-          ctx.beginPath();
-          ctx.roundRect(-bw / 2, -bh / 2, bw, bh, 6);
-          ctx.fill();
+          if (ov.bg_enabled !== false) {
+            ctx.fillStyle = ov.bg_color;
+            ctx.beginPath();
+            ctx.roundRect(-bw / 2, -bh / 2, bw, bh, 6);
+            ctx.fill();
+          }
           ctx.fillStyle = ov.text_color;
           ctx.textAlign = "center";
           ctx.textBaseline = "middle";
@@ -484,44 +636,97 @@ export async function exportProjectInBrowser(
       active.forEach((cap, idx) => {
         ctx.save();
         ctx.font = `${isItalic ? "italic " : ""}${weightNum} ${fontSize}px "${style.font_family}", "Nirmala UI", "Noto Sans Bengali", sans-serif`;
-        ctx.textAlign = "center";
         ctx.textBaseline = "middle";
 
+        const hasPerCap =
+          cap.pos_x != null && cap.pos_y != null && (cap.position ?? "custom") === "custom";
+        const effPos = hasPerCap ? "custom" : cap.position ?? style.position;
+        const capX = hasPerCap ? cap.pos_x! : style.pos_x;
+        const capY = hasPerCap ? cap.pos_y! : style.pos_y;
+        const capRot = cap.rotation ?? style.rotation ?? 0;
+
+        // Word-wrap without mid-word breaks inside 74% max width
+        const maxBoxWidth = width * 0.74;
+        const paragraphs = cap.text.split("\n");
+        const lines: string[] = [];
+        for (const para of paragraphs) {
+          const words = para.trim().split(/\s+/).filter(Boolean);
+          if (words.length === 0) continue;
+          let cur = words[0];
+          for (let w = 1; w < words.length; w++) {
+            const candidate = `${cur} ${words[w]}`;
+            if (ctx.measureText(candidate).width <= maxBoxWidth) {
+              cur = candidate;
+            } else {
+              lines.push(cur);
+              cur = words[w];
+            }
+          }
+          lines.push(cur);
+        }
+        if (lines.length === 0) lines.push(cap.text);
+
+        const maxLineW = Math.max(...lines.map((l) => ctx.measureText(l).width));
+        const lineHeight = fontSize * 1.32;
+        const totalTextH = lines.length * lineHeight;
+
+        const alignMode =
+          effPos === "custom"
+            ? capX >= 66
+              ? "right"
+              : capX <= 34
+              ? "left"
+              : "center"
+            : "center";
+        ctx.textAlign = alignMode;
+
+        const rawCx = effPos === "custom" ? (capX / 100) * width : width / 2;
         const cx =
-          style.position === "custom" ? (style.pos_x / 100) * width : width / 2;
+          alignMode === "right"
+            ? Math.min(width - 24, rawCx + (1 - capX / 100) * maxLineW)
+            : alignMode === "left"
+            ? Math.max(24, rawCx - (capX / 100) * maxLineW)
+            : rawCx;
         const baseCy =
-          style.position === "custom"
-            ? (style.pos_y / 100) * height
-            : style.position === "top"
-            ? style.margin_v + fontSize
-            : style.position === "center"
-            ? height / 2
-            : height - style.margin_v - fontSize / 2;
-        const cy = baseCy - idx * (fontSize + 18);
+          effPos === "custom"
+            ? (capY / 100) * height
+            : effPos === "top"
+            ? style.margin_v + totalTextH / 2 + idx * (totalTextH + 14)
+            : effPos === "center"
+            ? height / 2 + idx * (totalTextH + 14)
+            : height - style.margin_v - totalTextH / 2 - idx * (totalTextH + 14);
 
-        ctx.translate(cx, cy);
-        ctx.rotate(((style.rotation || 0) * Math.PI) / 180);
+        ctx.translate(cx, baseCy);
+        ctx.rotate((capRot * Math.PI) / 180);
 
-        const textW = ctx.measureText(cap.text).width;
+        const boxLeft =
+          alignMode === "right"
+            ? -maxLineW - 14
+            : alignMode === "left"
+            ? -14
+            : -maxLineW / 2 - 14;
         if (style.bg_opacity > 0.02) {
           ctx.fillStyle = hexToRgba(style.bg_color, style.bg_opacity);
           ctx.beginPath();
           ctx.roundRect(
-            -textW / 2 - 14,
-            -fontSize * 0.72,
-            textW + 28,
-            fontSize * 1.44,
+            boxLeft,
+            -totalTextH / 2 - 6,
+            maxLineW + 28,
+            totalTextH + 12,
             6
           );
           ctx.fill();
         }
-        if (style.outline_width > 0 && style.bg_opacity <= 0.02) {
-          ctx.strokeStyle = style.outline_color;
-          ctx.lineWidth = style.outline_width * 1.8;
-          ctx.strokeText(cap.text, 0, 0);
-        }
-        ctx.fillStyle = style.text_color;
-        ctx.fillText(cap.text, 0, 0);
+        lines.forEach((line, lIdx) => {
+          const ly = -totalTextH / 2 + lineHeight * (lIdx + 0.5);
+          if (style.outline_width > 0 && style.bg_opacity <= 0.02) {
+            ctx.strokeStyle = style.outline_color;
+            ctx.lineWidth = style.outline_width * 1.8;
+            ctx.strokeText(line, 0, ly);
+          }
+          ctx.fillStyle = style.text_color;
+          ctx.fillText(line, 0, ly);
+        });
         ctx.restore();
       });
     }
@@ -529,26 +734,93 @@ export async function exportProjectInBrowser(
     ctx.restore();
   };
 
-  // Render frames cleanly with synced seeks
-  const stepMs = 50;
-  const totalSteps = Math.max(10, Math.ceil((totalDur * 1000) / stepMs));
-  const frameIntervalMs = Math.min(40, Math.max(20, Math.floor(2500 / totalSteps)));
+  const recordPass = async (chosenMime: string): Promise<Blob> => {
+    await drawFrame(0, false);
+    streamCtx.drawImage(canvas, 0, 0);
+    const stream = streamCanvas.captureStream(fpsNum);
+    const videoTrack = stream.getVideoTracks()[0] as
+      | (MediaStreamTrack & { requestFrame?: () => void })
+      | undefined;
+    const recorder = new MediaRecorder(stream, {
+      mimeType: chosenMime,
+      videoBitsPerSecond,
+    });
+    const chunks: BlobPart[] = [];
+    recorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+    };
 
-  recorder.start(100);
-  for (let i = 0; i <= totalSteps; i++) {
-    const rel = (i / totalSteps) * totalDur;
-    await drawFrame(rel);
-    onProgress?.(Math.round((i / totalSteps) * 100));
-    await new Promise((r) => window.setTimeout(r, frameIntervalMs));
+    const framePeriodMs = 1000 / fpsNum;
+    const totalSteps = Math.max(fpsNum, Math.round(totalDur * fpsNum));
+
+    recorder.start(100);
+    try {
+      const startPerf = performance.now();
+      for (let i = 0; i <= totalSteps; i++) {
+        const rel = Math.min(totalDur, i / fpsNum);
+        await drawFrame(rel, true);
+        const waitMs = startPerf + i * framePeriodMs - performance.now();
+        if (waitMs > 2) {
+          await new Promise((r) => window.setTimeout(r, waitMs));
+        }
+        // Single synchronous blit to the live MediaRecorder canvas (zero flicker / clean FPS)
+        streamCtx.drawImage(canvas, 0, 0);
+        try {
+          videoTrack?.requestFrame?.();
+        } catch {
+          // ignore if track handles frame cadence automatically
+        }
+        if (i % 3 === 0 || i === totalSteps) {
+          onProgress?.(Math.min(96, Math.round((i / totalSteps) * 95)));
+        }
+      }
+    } finally {
+      clipVideos.forEach((v) => v.pause());
+      overlayVideos.forEach((v) => v.pause());
+    }
+
+    const blob = await new Promise<Blob>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        resolve(new Blob(chunks, { type: chosenMime }));
+      };
+      recorder.onstop = done;
+      recorder.onerror = done;
+      window.setTimeout(done, 2500);
+      if (recorder.state === "recording") {
+        try {
+          recorder.requestData();
+        } catch {
+          // ignore
+        }
+        recorder.stop();
+      } else {
+        done();
+      }
+    });
+    stream.getTracks().forEach((tr) => tr.stop());
+    return blob;
+  };
+
+  let mimeType = supportedMimes[0];
+  let videoBlob = await recordPass(mimeType);
+  if (videoBlob.size < 256) {
+    const webmFallback = supportedMimes.find((m) => m.includes("webm") && m !== mimeType);
+    if (webmFallback) {
+      mimeType = webmFallback;
+      videoBlob = await recordPass(mimeType);
+    }
   }
+  if (videoBlob.size === 0) {
+    throw new Error("Export produced an empty recording. Try WebM format or shorten the clip.");
+  }
+  onProgress?.(100);
 
-  const videoBlob = await new Promise<Blob>((resolve) => {
-    recorder.onstop = () => resolve(new Blob(chunks, { type: mimeType }));
-    recorder.stop();
-  });
-
+  const ext = mimeType.includes("mp4") ? "mp4" : "webm";
   const videoUrl = URL.createObjectURL(videoBlob);
-  const safeBase = project.name.replace(/[^a-zA-Z0-9_-]+/g, "_") || "devil_video";
+  const safeBase = project.name.replace(/[^a-zA-Z0-9_-]+/g, "_") || "video_studio";
 
   let srtUrl: string | null = null;
   let srtFilename: string | null = null;

@@ -13,6 +13,16 @@ from typing import Optional
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 ROOT_DIR = BACKEND_DIR.parent
 
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv(ROOT_DIR / ".env")
+    load_dotenv(BACKEND_DIR / ".env")
+except Exception:
+    pass
+
+DEFAULT_STORAGE_LIMIT_BYTES = 524_288_000  # 500 MB free quota
+
 UPLOADS_DIR = Path(os.environ.get("DV_UPLOADS_DIR", ROOT_DIR / "uploads"))
 OUTPUTS_DIR = Path(os.environ.get("DV_OUTPUTS_DIR", ROOT_DIR / "outputs"))
 PROJECTS_DIR = Path(os.environ.get("DV_PROJECTS_DIR", ROOT_DIR / "projects"))
@@ -142,3 +152,72 @@ def subprocess_kwargs() -> dict:
         if create_no_window:
             kwargs["creationflags"] = create_no_window
     return kwargs
+
+
+def get_google_oauth_settings() -> dict[str, str]:
+    api_url = os.environ.get("PUBLIC_API_URL", "http://localhost:8000").strip().rstrip("/")
+    return {
+        "client_id": os.environ.get("GOOGLE_CLIENT_ID", "").strip(),
+        "client_secret": os.environ.get("GOOGLE_CLIENT_SECRET", "").strip(),
+        "redirect_uri": os.environ.get(
+            "GOOGLE_REDIRECT_URI",
+            f"{api_url}/api/auth/google/callback",
+        ).strip(),
+        "frontend_url": os.environ.get("FRONTEND_URL", "http://localhost:5173").strip().rstrip("/"),
+    }
+
+
+def google_oauth_configured() -> bool:
+    cfg = get_google_oauth_settings()
+    return bool(cfg["client_id"] and cfg["client_secret"] and cfg["redirect_uri"])
+
+
+def get_auth_cookie_settings() -> dict[str, str | int | bool]:
+    production = os.environ.get("ENVIRONMENT", "development").strip().lower() == "production"
+    try:
+        max_age = max(60, int(os.environ.get("AUTH_SESSION_MAX_AGE_SECONDS", str(10 * 365 * 24 * 60 * 60))))
+    except ValueError as exc:
+        raise ValueError("AUTH_SESSION_MAX_AGE_SECONDS must be an integer.") from exc
+    secure_value = os.environ.get("AUTH_COOKIE_SECURE", "true" if production else "false").strip().lower()
+    if secure_value not in ("1", "true", "yes", "0", "false", "no"):
+        raise ValueError("AUTH_COOKIE_SECURE must be a boolean value.")
+    same_site = os.environ.get("AUTH_COOKIE_SAMESITE", "lax").strip().lower()
+    if same_site not in ("lax", "strict", "none"):
+        raise ValueError("AUTH_COOKIE_SAMESITE must be 'lax', 'strict', or 'none'.")
+    secure = secure_value in ("1", "true", "yes")
+    if same_site == "none" and not secure:
+        raise ValueError("AUTH_COOKIE_SAMESITE='none' requires AUTH_COOKIE_SECURE=true.")
+    return {
+        "name": os.environ.get("AUTH_COOKIE_NAME", "dv_session").strip() or "dv_session",
+        "max_age": max_age,
+        "secure": secure,
+        "same_site": same_site,
+    }
+
+
+def get_r2_settings() -> dict[str, str]:
+    return {
+        "account_id": os.environ.get("R2_ACCOUNT_ID", "").strip(),
+        "access_key_id": os.environ.get("R2_ACCESS_KEY_ID", "").strip(),
+        "secret_access_key": os.environ.get("R2_SECRET_ACCESS_KEY", "").strip(),
+        "bucket_name": os.environ.get("R2_BUCKET_NAME", "devil-video-media").strip(),
+        "public_url": os.environ.get("R2_PUBLIC_URL", "").strip().rstrip("/"),
+    }
+
+
+def r2_configured() -> bool:
+    cfg = get_r2_settings()
+    return bool(cfg["account_id"] and cfg["access_key_id"] and cfg["secret_access_key"] and cfg["bucket_name"])
+
+
+def auth_required_strict() -> bool:
+    return True
+
+
+def get_admin_emails() -> set[str]:
+    raw = os.environ.get("DV_ADMIN_EMAILS", "")
+    return {e.strip().lower() for e in raw.split(",") if e.strip()}
+
+
+def allow_first_admin_claim() -> bool:
+    return os.environ.get("DV_ALLOW_FIRST_ADMIN_CLAIM", "false").strip().lower() in ("1", "true", "yes")

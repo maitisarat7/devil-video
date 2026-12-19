@@ -10,7 +10,7 @@
     width: 100%;
     margin: 0;
     padding: 0;
-    background-color: #111317;
+    background-color: #0d0d16;
     color: #f3f4f6;
   }
 }
@@ -25,12 +25,12 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #2b303b;
+  background: #2b2b45;
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #3d4454;
+  background: #404068;
 }
 
 /* =========================================================
@@ -178,3 +178,44 @@
 .dv-tx-circleclose { animation: dvTxCircleClose 650ms ease-out both; }
 .dv-tx-radial { animation: dvTxRadial 600ms ease-out both; }
 .dv-tx-pixelize { animation: dvTxPixelize 600ms ease-out both; }
+
+/* =========================================================
+   Skeleton Loader Shimmer + Live Video Effect Keyframes
+   ========================================================= */
+@keyframes dvSkeletonShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+.dv-skeleton {
+  background: linear-gradient(90deg, #1b1b2e 25%, #2a2a47 50%, #1b1b2e 75%);
+  background-size: 200% 100%;
+  animation: dvSkeletonShimmer 1.35s ease-in-out infinite;
+}
+
+@keyframes dvFxFade { from { opacity: 0.15; } to { opacity: 1; } }
+@keyframes dvFxZoomIn { from { transform: scale(1); } to { transform: scale(1.12); } }
+@keyframes dvFxZoomOut { from { transform: scale(1.14); } to { transform: scale(1); } }
+@keyframes dvFxShake {
+  0%, 100% { transform: translate(0, 0); }
+  20% { transform: translate(-4px, 2px); }
+  40% { transform: translate(4px, -3px); }
+  60% { transform: translate(-3px, -2px); }
+  80% { transform: translate(3px, 2px); }
+}
+@keyframes dvFxRotate {
+  0% { transform: rotate(-2deg) scale(1.04); }
+  50% { transform: rotate(2deg) scale(1.04); }
+  100% { transform: rotate(0deg) scale(1); }
+}
+@keyframes dvFxGlitch {
+  0%, 100% { transform: translateX(0); filter: hue-rotate(0deg) contrast(1.15); }
+  25% { transform: translateX(-4px); filter: hue-rotate(35deg) contrast(1.4); }
+  50% { transform: translateX(4px); filter: hue-rotate(-30deg) contrast(1.3); }
+  75% { transform: translateX(-2px); filter: hue-rotate(15deg) contrast(1.25); }
+}
+.dv-fx-fade { animation: dvFxFade 1s ease-in-out both; }
+.dv-fx-zoom-in { animation: dvFxZoomIn 1.4s ease-out both; }
+.dv-fx-zoom-out { animation: dvFxZoomOut 1.4s ease-out both; }
+.dv-fx-shake { animation: dvFxShake 0.45s ease-in-out infinite; }
+.dv-fx-rotate { animation: dvFxRotate 1.2s ease-in-out both; }
+.dv-fx-glitch { animation: dvFxGlitch 0.5s steps(2) infinite; }

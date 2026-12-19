@@ -123,19 +123,28 @@ def _ass_escape_text(text: str) -> str:
     return text.replace("\\", r"\\").replace("{", r"\{").replace("}", r"\}").replace("\n", r"\N")
 
 
-def _anchor_xy(style: SubtitleStyle, width: int, height: int) -> tuple[int, int]:
-    if style.position == "custom":
-        cx = int(round((style.pos_x / 100.0) * width))
-        cy = int(round((style.pos_y / 100.0) * height))
-        return max(20, min(width - 20, cx)), max(20, min(height - 20, cy))
+def _anchor_xy(
+    style: SubtitleStyle,
+    width: int,
+    height: int,
+    cap: Optional[CaptionSegment] = None,
+) -> tuple[int, int, str]:
+    has_per_cap = cap is not None and cap.pos_x is not None and cap.pos_y is not None and (cap.position or "custom") == "custom"
+    eff_pos = "custom" if has_per_cap else ((cap.position if cap and cap.position else None) or style.position)
+    if eff_pos == "custom":
+        px = cap.pos_x if (cap is not None and cap.pos_x is not None) else style.pos_x
+        py = cap.pos_y if (cap is not None and cap.pos_y is not None) else style.pos_y
+        cx = int(round((px / 100.0) * width))
+        cy = int(round((py / 100.0) * height))
+        return max(20, min(width - 20, cx)), max(20, min(height - 20, cy)), eff_pos
     cx = width // 2
-    if style.position == "top":
+    if eff_pos == "top":
         cy = max(24, style.margin_v + style.font_size // 2)
-    elif style.position == "center":
+    elif eff_pos == "center":
         cy = height // 2
     else:
         cy = max(24, height - style.margin_v - style.font_size // 2)
-    return cx, cy
+    return cx, cy, eff_pos
 
 
 def build_ass_animation_tags(
@@ -143,10 +152,11 @@ def build_ass_animation_tags(
     style: SubtitleStyle,
     video_width: int,
     video_height: int,
+    cap: Optional[CaptionSegment] = None,
 ) -> str:
     """Return ASS override tags (\\t, \\move, \\fad, \\pos) scaled to animation_duration."""
     anim = animation_id if animation_id in VALID_ANIMATION_IDS else "none"
-    cx, cy = _anchor_xy(style, video_width, video_height)
+    cx, cy, eff_pos = _anchor_xy(style, video_width, video_height, cap=cap)
     primary_ass = hex_to_ass_color(style.text_color, 1.0)
     weight_info = WEIGHT_MAP.get(style.font_weight, WEIGHT_MAP["medium"])
     css_weight = 700 if style.bold else weight_info["css_weight"]
@@ -156,7 +166,19 @@ def build_ass_animation_tags(
     dur_ms = max(120, min(2500, int(round((style.animation_duration or 0.35) * 1000))))
     half_ms = max(60, dur_ms // 2)
     fade_out_ms = max(80, int(round(dur_ms * 0.55)))
-    pos_tag = rf"\pos({cx},{cy})" if style.position == "custom" else ""
+    cap_rot = cap.rotation if (cap is not None and cap.rotation is not None) else style.rotation
+    rot_tag = rf"\frz{-cap_rot:.1f}" if abs(cap_rot or 0.0) > 0.1 else ""
+    align_tag = ""
+    pos_tag = ""
+    if eff_pos == "custom":
+        px = cap.pos_x if (cap is not None and cap.pos_x is not None) else style.pos_x
+        if px >= 66:
+            align_tag = r"\an6"
+        elif px <= 34:
+            align_tag = r"\an4"
+        else:
+            align_tag = r"\an5"
+        pos_tag = rf"{align_tag}\pos({cx},{cy})"
 
     anim_map = {
         "none": pos_tag,
@@ -180,7 +202,7 @@ def build_ass_animation_tags(
         "flash_highlight": rf"{pos_tag}\t(0,{half_ms},\1c&H00FFFF&)\t({half_ms},{dur_ms},\1c{primary_ass})",
         "drop_bounce": rf"\move({cx},{cy - 50},{cx},{cy},0,{half_ms})\t({half_ms},{dur_ms},\fscy92)\t({dur_ms},{dur_ms + 110},\fscy100)",
     }
-    combined = f"{weight_tag}{italic_tag}{anim_map.get(anim, pos_tag)}"
+    combined = f"{weight_tag}{italic_tag}{rot_tag}{anim_map.get(anim, pos_tag)}"
     return f"{{{combined}}}" if combined else ""
 
 
@@ -244,16 +266,15 @@ def generate_ass(
         ]
     )
 
-    override_prefix = build_ass_animation_tags(
-        style.animation, style, play_res_x, play_res_y
-    )
-
     events: list[str] = []
     for cap in sorted(captions, key=lambda c: c.start):
         clipped = _clip_caption_to_trim(cap, trim_start, trim_end, shift_to_trim)
         if not clipped:
             continue
         start, end, text = clipped
+        override_prefix = build_ass_animation_tags(
+            style.animation, style, play_res_x, play_res_y, cap=cap
+        )
         events.append(
             f"Dialogue: 0,{format_ass_time(start)},{format_ass_time(end)},Default,,0,0,0,,{override_prefix}{_ass_escape_text(text)}"
         )

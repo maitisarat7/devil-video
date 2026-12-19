@@ -16,6 +16,11 @@ class CaptionSegment(BaseModel):
     end: float = Field(ge=0.0)
     text: str
     language: Optional[str] = None
+    position: Optional[Literal["bottom", "center", "top", "custom"]] = None
+    pos_x: Optional[float] = Field(default=None, ge=0.0, le=100.0)
+    pos_y: Optional[float] = Field(default=None, ge=0.0, le=100.0)
+    rotation: Optional[float] = Field(default=None, ge=-180.0, le=180.0)
+    group_id: Optional[str] = None
 
 
 class SubtitleStyle(BaseModel):
@@ -35,6 +40,8 @@ class SubtitleStyle(BaseModel):
     italic: bool = False
     animation: str = "fade_in_out"
     animation_duration: float = Field(default=0.35, ge=0.1, le=2.5)
+    rotation: float = Field(default=0.0, ge=-180.0, le=180.0)
+    group_id: Optional[str] = None
 
 
 class TransitionConfig(BaseModel):
@@ -68,6 +75,7 @@ class MusicTrackItem(BaseModel):
 
 class ShapeElementItem(BaseModel):
     id: str
+    label: Optional[str] = None
     shape: Literal["rect", "circle", "pill", "star", "triangle", "arrow", "line"] = "rect"
     pattern: Literal["single", "grid_2x2", "grid_3x3", "dots", "stripes", "frame"] = "single"
     fill_color: str = "#0075FF"
@@ -80,11 +88,30 @@ class ShapeElementItem(BaseModel):
     rotation: float = Field(default=0.0, ge=-180.0, le=180.0)
     start: float = Field(default=0.0, ge=0.0)
     end: float = Field(default=5.0, ge=0.1)
+    shadow_enabled: Optional[bool] = None
+    shadow_color: Optional[str] = None
+    animation: Optional[str] = None
+    group_id: Optional[str] = None
+
+
+class OverlayKeyframe(BaseModel):
+    time: float = Field(ge=0.0)
+    x: float = Field(ge=0.0, le=100.0)
+    y: float = Field(ge=0.0, le=100.0)
+    width: float = Field(ge=4.0, le=100.0)
+    opacity: float = Field(ge=0.05, le=1.0)
+    rotation: float = Field(ge=-180.0, le=180.0)
+
+
+class SpeedCurvePoint(BaseModel):
+    position: float = Field(ge=0.0, le=1.0)
+    speed: float = Field(ge=0.25, le=4.0)
 
 
 class OverlayItem(BaseModel):
     id: str
-    kind: Literal["badge", "image", "vignette"] = "badge"
+    kind: Literal["badge", "image", "video", "vignette"] = "badge"
+    preset_id: Optional[str] = None
     label: str = "LIVE"
     filename: str = ""
     x: float = Field(default=84.0, ge=0.0, le=100.0)
@@ -93,8 +120,23 @@ class OverlayItem(BaseModel):
     opacity: float = Field(default=0.92, ge=0.05, le=1.0)
     bg_color: str = "#EF4444"
     text_color: str = "#FFFFFF"
+    rotation: float = Field(default=0.0, ge=-180.0, le=180.0)
+    font_family: Optional[str] = None
+    font_size: Optional[int] = None
+    bold: Optional[bool] = None
+    italic: Optional[bool] = None
+    underline: Optional[bool] = None
+    align: Optional[Literal["left", "center", "right"]] = None
+    bg_enabled: Optional[bool] = None
+    shadow_enabled: Optional[bool] = None
+    shadow_color: Optional[str] = None
+    animation: Optional[str] = None
+    is_background: Optional[bool] = None
+    fit_mode: Optional[Literal["contain", "cover"]] = None
+    keyframes: list[OverlayKeyframe] = Field(default_factory=list)
     start: float = Field(default=0.0, ge=0.0)
     end: float = Field(default=12.0, ge=0.1)
+    group_id: Optional[str] = None
 
 
 class DrawStrokeItem(BaseModel):
@@ -137,9 +179,17 @@ class VideoClipItem(BaseModel):
     id: str
     label: str
     filename: str = ""
+    source_url: Optional[str] = None
+    image_url: Optional[str] = None
     start: float = Field(default=0.0, ge=0.0)
     duration: float = Field(default=5.0, ge=0.2)
+    source_duration: Optional[float] = Field(default=None, ge=0.0)
+    source_offset: float = Field(default=0.0, ge=0.0)
+    speed_curve: list[SpeedCurvePoint] = Field(default_factory=list)
+    sample_scene: Optional[str] = None
     bg_color: str = "#161b26"
+    transition: str = "none"
+    transition_duration: float = Field(default=0.6, ge=0.2, le=3.0)
 
 
 class VideoMetadata(BaseModel):
@@ -149,6 +199,15 @@ class VideoMetadata(BaseModel):
     fps: float = Field(default=30.0, ge=0.0)
     has_audio: bool = True
     codec: str = "h264"
+
+
+class VideoEffectConfig(BaseModel):
+    effect_id: str = "fade"
+    name: str = "Fade"
+    duration: float = Field(default=1.0, ge=0.2, le=5.0)
+    ease: str = "Ease In Out"
+    opacity: float = Field(default=1.0, ge=0.1, le=1.0)
+    apply_to: Literal["in", "out", "both"] = "in"
 
 
 class Project(BaseModel):
@@ -165,6 +224,7 @@ class Project(BaseModel):
     metadata: VideoMetadata = Field(default_factory=VideoMetadata)
     subtitle_style: SubtitleStyle = Field(default_factory=SubtitleStyle)
     transition: TransitionConfig = Field(default_factory=TransitionConfig)
+    video_effect: Optional[VideoEffectConfig] = None
     canvas_transform: CanvasTransform = Field(default_factory=CanvasTransform)
     captions: list[CaptionSegment] = Field(default_factory=list)
     clips: list[VideoClipItem] = Field(default_factory=list)
@@ -198,6 +258,7 @@ class ProjectPatch(BaseModel):
     language: Optional[Literal["auto", "bn", "en"]] = None
     subtitle_style: Optional[SubtitleStyle] = None
     transition: Optional[TransitionConfig] = None
+    video_effect: Optional[VideoEffectConfig] = None
     canvas_transform: Optional[CanvasTransform] = None
     captions: Optional[list[CaptionSegment]] = None
     clips: Optional[list[VideoClipItem]] = None
@@ -245,6 +306,18 @@ class BlankProjectRequest(BaseModel):
     height: int = Field(default=1080, ge=320, le=3840)
 
 
+class FeatureFlagsConfig(BaseModel):
+    free_user_whisper_enabled: bool = True
+    free_user_tts_enabled: bool = True
+    free_user_server_export_enabled: bool = False
+
+
+class FeatureFlagsPatch(BaseModel):
+    free_user_whisper_enabled: Optional[bool] = None
+    free_user_tts_enabled: Optional[bool] = None
+    free_user_server_export_enabled: Optional[bool] = None
+
+
 class CapabilitiesResponse(BaseModel):
     ffmpeg: Optional[str]
     ffprobe: Optional[str]
@@ -253,3 +326,81 @@ class CapabilitiesResponse(BaseModel):
     local_tts: str
     bengali_fonts: list[dict[str, str]]
     platform: str
+    feature_flags: FeatureFlagsConfig = Field(default_factory=FeatureFlagsConfig)
+
+
+class UserProfile(BaseModel):
+    id: str
+    email: str
+    role: Literal["user", "admin"] = "user"
+    storage_used_bytes: int = 0
+    storage_limit_bytes: int = 524_288_000
+    is_banned: bool = False
+    created_at: str = ""
+
+
+class MediaAssetRecord(BaseModel):
+    id: str
+    user_id: str
+    r2_key: str
+    original_name: str = ""
+    file_size_bytes: int = 0
+    mime_type: str = "application/octet-stream"
+    created_at: str = ""
+
+
+class StockVideoItem(BaseModel):
+    id: int
+    tags: str
+    duration: float
+    thumbnail_url: str
+    video_url: str
+    page_url: str
+    user: str
+    width: int = 0
+    height: int = 0
+
+
+class StockVideosResponse(BaseModel):
+    total: int
+    total_hits: int
+    page: int
+    per_page: int
+    videos: list[StockVideoItem]
+
+
+class ProjectHistoryEntry(BaseModel):
+    id: str
+    project_id: str
+    project_title: str
+    created_at: str
+
+
+class AuthSessionStatusResponse(BaseModel):
+    authenticated: bool
+    database_configured: bool
+    r2_configured: bool
+    require_auth: bool
+    profile: Optional[UserProfile] = None
+    feature_flags: FeatureFlagsConfig = Field(default_factory=FeatureFlagsConfig)
+
+
+class PasswordAuthRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=320, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+    password: str = Field(min_length=8, max_length=128)
+
+
+class AdminUserPatch(BaseModel):
+    role: Optional[Literal["user", "admin"]] = None
+    is_banned: Optional[bool] = None
+    storage_limit_bytes: Optional[int] = Field(default=None, ge=0)
+
+
+class AdminOverviewResponse(BaseModel):
+    total_users: int
+    total_projects: int
+    total_assets: int
+    total_storage_used_bytes: int
+    r2_global_quota_bytes: int = 10_737_418_240  # 10 GB
+    feature_flags: FeatureFlagsConfig = Field(default_factory=FeatureFlagsConfig)
+    users: list[UserProfile]

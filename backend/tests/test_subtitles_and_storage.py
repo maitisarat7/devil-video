@@ -92,16 +92,7 @@ def test_escape_ffmpeg_filter_path():
     assert "\\" not in escaped.replace(r"\:", "")
 
 
-def test_api_health_capabilities_and_demo_crud(tmp_path, monkeypatch):
-    import app.config as cfg
-    import app.services.storage as st
-
-    monkeypatch.setattr(cfg, "PROJECTS_DIR", tmp_path / "projects")
-    monkeypatch.setattr(st, "PROJECTS_DIR", tmp_path / "projects")
-    monkeypatch.setattr(cfg, "UPLOADS_DIR", tmp_path / "uploads")
-    monkeypatch.setattr(cfg, "OUTPUTS_DIR", tmp_path / "outputs")
-    cfg.ensure_directories()
-
+def test_health_and_capabilities_are_public_but_projects_require_auth():
     client = TestClient(app)
     res_health = client.get("/api/health")
     assert res_health.status_code == 200
@@ -112,18 +103,4 @@ def test_api_health_capabilities_and_demo_crud(tmp_path, monkeypatch):
     assert "bengali_fonts" in res_caps.json()
 
     res_demo = client.post("/api/projects/demo")
-    assert res_demo.status_code == 200
-    proj = res_demo.json()
-    assert len(proj["captions"]) >= 2
-    assert len(proj["clips"]) == 1
-
-    res_patch = client.patch(
-        f"/api/projects/{proj['id']}",
-        json={"name": "Updated DV Clip", "trim_start": 0.5, "trim_end": 10.0},
-    )
-    assert res_patch.status_code == 200
-    assert res_patch.json()["name"] == "Updated DV Clip"
-
-    res_srt = client.get(f"/api/projects/{proj['id']}/subtitles.srt")
-    assert res_srt.status_code == 200
-    assert "Devil Video" in res_srt.text
+    assert res_demo.status_code == 401

@@ -253,14 +253,16 @@ def export_video(
             audio_inputs.append((next_input_idx, mus.start - trim_start, mus.volume, mus.duration))
             next_input_idx += 1
 
-    # Image overlay inputs
-    image_overlays: list[tuple[int, OverlayItem]] = []
+    # Image and video canvas overlays
+    media_overlays: list[tuple[int, OverlayItem, bool]] = []
     for ov in overlays or []:
-        if ov.kind == "image" and ov.filename:
+        if ov.kind in ("image", "video") and ov.filename:
             ov_path = UPLOADS_DIR / Path(ov.filename).name
             if ov_path.is_file():
+                if ov.kind == "video":
+                    cmd.extend(["-stream_loop", "-1"])
                 cmd.extend(["-i", str(ov_path)])
-                image_overlays.append((next_input_idx, ov))
+                media_overlays.append((next_input_idx, ov, ov.kind == "video"))
                 next_input_idx += 1
 
     filter_parts: list[str] = []
@@ -322,16 +324,23 @@ def export_video(
             )
             v_label = "v_out"
 
-    # 4. Image overlays
-    for idx, (inp_idx, ov) in enumerate(image_overlays):
+    # 4. Image and video overlays
+    for idx, (inp_idx, ov, is_video) in enumerate(media_overlays):
         ow = max(16, int(round((ov.width / 100.0) * w)))
         ox = max(0, int(round((ov.x / 100.0) * w - ow / 2)))
-        oy = max(0, int(round((ov.y / 100.0) * h)))
+        oy = f"(H*{ov.y / 100.0:.4f}-h/2)"
         s_t = max(0.0, ov.start - trim_start)
         e_t = max(s_t + 0.1, ov.end - trim_start)
         scaled_tag = f"ov_s_{idx}"
         out_tag = f"v_ov_{idx}"
-        filter_parts.append(f"[{inp_idx}:v]scale={ow}:-1[{scaled_tag}]")
+        input_filter = (
+            f"[{inp_idx}:v]setpts=PTS-STARTPTS+{s_t:.3f}/TB,scale={ow}:-2,format=rgba,"
+            f"colorchannelmixer=aa={ov.opacity:.3f}[{scaled_tag}]"
+            if is_video
+            else f"[{inp_idx}:v]scale={ow}:-1,format=rgba,"
+            f"colorchannelmixer=aa={ov.opacity:.3f}[{scaled_tag}]"
+        )
+        filter_parts.append(input_filter)
         filter_parts.append(
             f"[{v_label}][{scaled_tag}]overlay=x={ox}:y={oy}:enable='between(t,{s_t:.2f},{e_t:.2f})'[{out_tag}]"
         )

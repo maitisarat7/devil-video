@@ -3,20 +3,29 @@ import { AlertCircle, CheckCircle2, Keyboard, X } from "lucide-react";
 import {
   createBlankBackendProject,
   createDemoProject,
+  deleteMyAccount,
   deleteVoiceover,
   exportProjectMp4,
   fetchCapabilities,
+  fetchMyMediaAssets,
+  fetchMyProjectHistory,
+  fetchMyAuthStatus,
   fetchProject,
   fetchProjects,
   generateVoiceover,
   importSrtToProject,
+  logout,
   patchProject,
   removeSilenceFromProject,
   revertSourceVideo,
+  restoreMyProjectHistory,
   transcribeProject,
   uploadProjectAsset,
   uploadProjectVideo,
 } from "./api/client";
+import { AdminPage } from "./components/AdminPage";
+import { AccountPanelModal } from "./components/AccountPanelModal";
+import { AuthModal } from "./components/AuthModal";
 import {
   BottomTimeline,
   type SelectedTimelineItem,
@@ -24,9 +33,11 @@ import {
 import { InspectorPanel } from "./components/InspectorPanel";
 import { LeftRail, type StudioTab } from "./components/LeftRail";
 import { NewProjectModal } from "./components/NewProjectModal";
+import { RightInspector, type RightInspectorTab } from "./components/RightInspector";
 import { TopBar } from "./components/TopBar";
 import { VideoPreview } from "./components/VideoPreview";
-import { VOICE_CATALOG, type StudioTemplate } from "./data/catalog";
+import { VOICE_CATALOG, type VideoEffectPreset } from "./data/catalog";
+import { buildRealDefaultMediaLibrary } from "./utils/sampleMediaGen";
 import type {
   BrandWatermarkConfig,
   CanvasTransform,
@@ -35,14 +46,21 @@ import type {
   CaptionSegment,
   DrawStrokeItem,
   ExportResult,
+  FeatureFlagsConfig,
+  MediaLibraryItem,
+  MediaAssetRecord,
   MusicTrackItem,
   OverlayItem,
   Project,
   ProjectSummary,
+  ProjectHistoryEntry,
+  StockVideoItem,
   ShapeElementItem,
   SubtitleStyle,
   TransitionConfig,
+  UserProfile,
   VideoClipItem,
+  VideoEffectConfig,
   VoiceoverTrackItem,
   WatermarkRemovalRegion,
   WhisperModelSize,
@@ -55,6 +73,72 @@ interface ToastMessage {
   text: string;
 }
 
+interface ProjectRecoverySnapshot {
+  project: Project;
+  savedAt: number;
+}
+
+interface EditorRecoverySnapshot {
+  projectId: string;
+  currentTime: number;
+  timelineZoom: number;
+  activeTab: string;
+  inspectorOpen: boolean;
+}
+
+function projectRecoveryKey(userId: string, projectId: string): string {
+  return `dv:project:${userId}:${projectId}`;
+}
+
+function editorRecoveryKey(userId: string): string {
+  return `dv:editor:${userId}`;
+}
+
+function readProjectRecovery(
+  userId: string,
+  projectId: string
+): ProjectRecoverySnapshot | null {
+  try {
+    const raw = localStorage.getItem(projectRecoveryKey(userId, projectId));
+    if (!raw) return null;
+    const snapshot = JSON.parse(raw) as ProjectRecoverySnapshot;
+    if (
+      typeof snapshot.savedAt !== "number" ||
+      !snapshot.project ||
+      snapshot.project.id !== projectId ||
+      !Array.isArray(snapshot.project.clips)
+    ) {
+      return null;
+    }
+    return snapshot;
+  } catch {
+    return null;
+  }
+}
+
+function readEditorRecovery(
+  userId: string,
+  projectId: string
+): EditorRecoverySnapshot | null {
+  try {
+    const raw = localStorage.getItem(editorRecoveryKey(userId));
+    if (!raw) return null;
+    const snapshot = JSON.parse(raw) as EditorRecoverySnapshot;
+    if (
+      snapshot.projectId !== projectId ||
+      !Number.isFinite(snapshot.currentTime) ||
+      !Number.isFinite(snapshot.timelineZoom) ||
+      typeof snapshot.activeTab !== "string" ||
+      typeof snapshot.inspectorOpen !== "boolean"
+    ) {
+      return null;
+    }
+    return snapshot;
+  } catch {
+    return null;
+  }
+}
+
 type ClipboardItem =
   | { kind: "caption"; item: CaptionSegment }
   | { kind: "voiceover"; item: VoiceoverTrackItem }
@@ -65,19 +149,62 @@ type ClipboardItem =
 
 const SHORTCUTS_LIST = [
   { keys: "Space", desc: "Play / Pause preview" },
+  { keys: "Shift + Click", desc: "Multi-select canvas elements & overlays" },
+  { keys: "Ctrl + G / Shift+G", desc: "Group / Ungroup selected canvas elements" },
+  { keys: "Ctrl + A", desc: "Select all visible canvas elements" },
   { keys: "Ctrl + C", desc: "Copy selected caption, voice, music, element, or overlay" },
   { keys: "Ctrl + V", desc: "Paste copied item at playhead (auto-stacks lanes)" },
-  { keys: "Ctrl + D", desc: "Duplicate selected item" },
-  { keys: "Del / Backspace", desc: "Delete selected timeline item" },
+  { keys: "Ctrl + D", desc: "Duplicate selected item(s)" },
+  { keys: "Del / Backspace", desc: "Delete selected item(s)" },
   { keys: "Ctrl + Z", desc: "Undo last edit" },
   { keys: "Ctrl + Y / Shift+Z", desc: "Redo edit" },
   { keys: "S", desc: "Split caption at playhead" },
   { keys: "I / O", desc: "Set Trim In / Trim Out at playhead" },
   { keys: "Ctrl + + / - / 0", desc: "Zoom In / Out / Fit Timeline (or Wheel)" },
-  { keys: "Ctrl + S", desc: "Save local project snapshot (blocks browser save)" },
+  { keys: "Ctrl + S", desc: "Project changes save automatically" },
   { keys: "← / →", desc: "Seek -0.5s / +0.5s (Shift for ±2s)" },
   { keys: "Esc / ?", desc: "Clear selection / Toggle Shortcuts" },
 ];
+
+const DEFAULT_MEDIA_LIBRARY: MediaLibraryItem[] = buildRealDefaultMediaLibrary();
+const RECOVERABLE_TABS: StudioTab[] = [
+  "uploads",
+  "stock",
+  "canvas",
+  "text",
+  "style",
+  "elements",
+  "effects",
+  "draw",
+  "overlays",
+  "watermark",
+  "transitions",
+  "voiceover",
+  "music",
+  "subtitles",
+];
+
+function mediaAssetToLibraryItem(asset: MediaAssetRecord): MediaLibraryItem {
+  const filename = asset.r2_key.split("/").pop() || asset.r2_key;
+  const displayName =
+    asset.original_name ||
+    filename.replace(/^[0-9a-f-]{36}_([0-9a-f]{6}_)?/i, "");
+  const kind = asset.mime_type.startsWith("image/")
+    ? "image"
+    : asset.mime_type.startsWith("audio/")
+      ? "audio"
+      : "video";
+  return {
+    id: `asset-${asset.id}`,
+    kind,
+    category: kind === "image" ? "photo" : kind === "audio" ? "music" : "video",
+    name: displayName || filename,
+    duration: kind === "image" ? 6 : kind === "audio" ? 15 : 5,
+    filename,
+    url: `/api/media/uploads/${encodeURIComponent(filename)}`,
+    bg_color: kind === "image" ? "#2b1e3d" : kind === "audio" ? "#1e1b4b" : "#1c2436",
+  };
+}
 
 export function App() {
   const [project, setProject] = useState<Project>(() =>
@@ -87,7 +214,10 @@ export function App() {
   const [capabilities, setCapabilities] = useState<Capabilities | null>(null);
   const [backendOnline, setBackendOnline] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<StudioTab>("subtitles");
+  const [activeTab, setActiveTab] = useState<StudioTab>("uploads");
+  const [rightTab, setRightTab] = useState<RightInspectorTab>("video");
+  const [selectedCutIndex, setSelectedCutIndex] = useState<number | null>(null);
+  const [selectedEffectPreset, setSelectedEffectPreset] = useState<VideoEffectPreset | null>(null);
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [toolMode, setToolMode] = useState<"select" | "hand">("select");
 
@@ -101,9 +231,39 @@ export function App() {
   const [selectedItem, setSelectedItem] = useState<SelectedTimelineItem | null>(
     null
   );
+  const [selectedItems, setSelectedItems] = useState<SelectedTimelineItem[]>([]);
   const [clipboard, setClipboard] = useState<ClipboardItem>(null);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [showNewProjectModal, setShowNewProjectModal] = useState(false);
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [showAccountPanel, setShowAccountPanel] = useState(false);
+  const [historyEntries, setHistoryEntries] = useState<ProjectHistoryEntry[]>([]);
+  const [isLoadingHistory, setIsLoadingHistory] = useState(false);
+  const [isDeletingAccount, setIsDeletingAccount] = useState(false);
+  const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [loadedWorkspaceUserId, setLoadedWorkspaceUserId] = useState<string | null>(null);
+  const [routePath, setRoutePath] = useState<string>(
+    () => window.location.pathname || "/"
+  );
+  const [featureFlags, setFeatureFlags] = useState<FeatureFlagsConfig>({
+    free_user_whisper_enabled: true,
+    free_user_tts_enabled: true,
+    free_user_server_export_enabled: false,
+  });
+
+  const navigateTo = useCallback((path: "/" | "/admin") => {
+    if (window.location.pathname !== path) {
+      window.history.pushState({}, "", path);
+    }
+    setRoutePath(path);
+  }, []);
+
+  useEffect(() => {
+    const onPop = () => setRoutePath(window.location.pathname || "/");
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
 
   const [animReplayKey, setAnimReplayKey] = useState(0);
   const [previewTx, setPreviewTx] = useState<{
@@ -119,13 +279,31 @@ export function App() {
   const [isBusy, setIsBusy] = useState<string | null>(null);
   const [exportProgress, setExportProgress] = useState<number | null>(null);
   const [hasMainClip, setHasMainClip] = useState(true);
+  const [mediaLibrary, setMediaLibrary] = useState<MediaLibraryItem[]>(
+    DEFAULT_MEDIA_LIBRARY
+  );
   const [lastExport, setLastExport] = useState<ExportResult | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
-  const quickUploadRef = useRef<HTMLInputElement>(null);
   const appendVideoRef = useRef<HTMLInputElement>(null);
   const saveTimerRef = useRef<number | null>(null);
   const musicAudioRef = useRef<HTMLAudioElement | null>(null);
+  const recoveryRef = useRef({
+    userId: loadedWorkspaceUserId === userProfile?.id ? userProfile?.id ?? null : null,
+    project,
+    currentTime,
+    timelineZoom,
+    activeTab,
+    inspectorOpen,
+  });
+  recoveryRef.current = {
+    userId: loadedWorkspaceUserId === userProfile?.id ? userProfile?.id ?? null : null,
+    project,
+    currentTime,
+    timelineZoom,
+    activeTab,
+    inspectorOpen,
+  };
 
   const selectedCaptionId =
     selectedItem?.kind === "caption" ? selectedItem.id : null;
@@ -139,6 +317,81 @@ export function App() {
     const id = window.setTimeout(() => setToast(null), 5000);
     return () => window.clearTimeout(id);
   }, [toast]);
+
+  useEffect(() => {
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      const state = recoveryRef.current;
+      if (!state.userId) return;
+      try {
+        localStorage.setItem(
+          projectRecoveryKey(state.userId, state.project.id),
+          JSON.stringify({ project: state.project, savedAt: Date.now() })
+        );
+        localStorage.setItem(
+          `dv:active-project:${state.userId}`,
+          state.project.id
+        );
+        localStorage.setItem(
+          editorRecoveryKey(state.userId),
+          JSON.stringify({
+            projectId: state.project.id,
+            currentTime: state.currentTime,
+            timelineZoom: state.timelineZoom,
+            activeTab: state.activeTab,
+            inspectorOpen: state.inspectorOpen,
+          })
+        );
+      } catch (err) {
+        console.error("Could not cache editor state before leaving.", err);
+      }
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, []);
+
+  useEffect(() => {
+    if (!userProfile || loadedWorkspaceUserId !== userProfile.id) return;
+    try {
+      localStorage.setItem(
+        projectRecoveryKey(userProfile.id, project.id),
+        JSON.stringify({ project, savedAt: Date.now() })
+      );
+      localStorage.setItem(`dv:active-project:${userProfile.id}`, project.id);
+    } catch (err) {
+      showToast("error", `Could not cache this project in your browser: ${(err as Error).message}`);
+    }
+  }, [userProfile?.id, loadedWorkspaceUserId, project, showToast]);
+
+  useEffect(() => {
+    if (!userProfile || loadedWorkspaceUserId !== userProfile.id) return;
+    const id = window.setTimeout(() => {
+      try {
+        localStorage.setItem(
+          editorRecoveryKey(userProfile.id),
+          JSON.stringify({
+            projectId: project.id,
+            currentTime,
+            timelineZoom,
+            activeTab,
+            inspectorOpen,
+          })
+        );
+      } catch (err) {
+        console.error("Could not cache editor position.", err);
+      }
+    }, 250);
+    return () => window.clearTimeout(id);
+  }, [
+    userProfile?.id,
+    loadedWorkspaceUserId,
+    project.id,
+    currentTime,
+    timelineZoom,
+    activeTab,
+    inspectorOpen,
+  ]);
 
   useEffect(() => {
     if (!previewTx) return;
@@ -179,6 +432,13 @@ export function App() {
   }, [isPlaying, project.music_tracks]);
 
   useEffect(() => {
+    if (!userProfile) {
+      setLoadedWorkspaceUserId(null);
+      return;
+    }
+    setLoadedWorkspaceUserId(null);
+    setProjects([]);
+    setMediaLibrary(DEFAULT_MEDIA_LIBRARY);
     let cancelled = false;
     (async () => {
       try {
@@ -188,11 +448,35 @@ export function App() {
         ]);
         if (cancelled) return;
         setCapabilities(caps);
+        if (caps.feature_flags) setFeatureFlags(caps.feature_flags);
         setProjects(list);
         setBackendOnline(true);
+        void fetchMyMediaAssets()
+          .then((assets) => {
+            if (!cancelled) {
+              setMediaLibrary([
+                ...assets.map(mediaAssetToLibraryItem),
+                ...DEFAULT_MEDIA_LIBRARY,
+              ]);
+            }
+          })
+          .catch((err) => {
+            if (!cancelled) {
+              showToast("error", `Could not load your media library: ${(err as Error).message}`);
+            }
+          });
 
         if (list.length > 0) {
-          const latest = await fetchProject(list[0].id);
+          let preferredProjectId: string | null = null;
+          try {
+            preferredProjectId = localStorage.getItem(
+              `dv:active-project:${userProfile.id}`
+            );
+          } catch (err) {
+            showToast("error", `Could not read the last project from this browser: ${(err as Error).message}`);
+          }
+          const preferredProject = list.find((item) => item.id === preferredProjectId);
+          const latest = await fetchProject((preferredProject || list[0]).id);
           if (!cancelled) {
             const normalized = latest.clips?.length
               ? latest
@@ -209,8 +493,58 @@ export function App() {
                     },
                   ],
                 };
-            setProject(normalized);
-            setCurrentTime(normalized.trim_start || 0);
+            let recovered = normalized;
+            const draft = readProjectRecovery(userProfile.id, normalized.id);
+            if (
+              draft &&
+              draft.savedAt > (Date.parse(normalized.updated_at) || 0)
+            ) {
+              recovered = draft.project;
+              void patchProject(recovered.id, {
+                name: recovered.name,
+                trim_start: recovered.trim_start,
+                trim_end: recovered.trim_end,
+                normalize_audio: recovered.normalize_audio,
+                language: recovered.language,
+                subtitle_style: recovered.subtitle_style,
+                transition: recovered.transition,
+                video_effect: recovered.video_effect,
+                canvas_transform: recovered.canvas_transform,
+                captions: recovered.captions,
+                clips: recovered.clips,
+                voiceovers: recovered.voiceovers,
+                music_tracks: recovered.music_tracks,
+                elements: recovered.elements,
+                overlays: recovered.overlays,
+                draw_strokes: recovered.draw_strokes,
+                watermark_removals: recovered.watermark_removals,
+                brand_watermark: recovered.brand_watermark,
+              }).catch((err) => {
+                showToast("error", `Could not sync your recovered edits: ${(err as Error).message}`);
+              });
+              showToast("success", "Recovered your latest browser edits.");
+            }
+            setProject(recovered);
+            setHasMainClip(
+              recovered.clips.length > 0 ||
+                Boolean(recovered.active_filename || recovered.is_demo)
+            );
+            const view = readEditorRecovery(userProfile.id, recovered.id);
+            if (view) {
+              if (RECOVERABLE_TABS.includes(view.activeTab as StudioTab)) {
+                setActiveTab(view.activeTab as StudioTab);
+              }
+              setTimelineZoom(Math.max(1, Math.min(8, view.timelineZoom)));
+              setInspectorOpen(view.inspectorOpen);
+              setCurrentTime(
+                Math.max(
+                  0,
+                  Math.min(recovered.metadata.duration, view.currentTime)
+                )
+              );
+            } else {
+              setCurrentTime(recovered.trim_start || 0);
+            }
           }
         } else {
           const demo = await createDemoProject();
@@ -219,16 +553,82 @@ export function App() {
             setProjects(await fetchProjects());
           }
         }
-      } catch {
+        if (!cancelled) setLoadedWorkspaceUserId(userProfile.id);
+      } catch (err) {
         if (!cancelled) {
           setBackendOnline(false);
+          setLoadedWorkspaceUserId(userProfile.id);
+          let recoveredOffline = false;
+          try {
+            const cachedProjectId = localStorage.getItem(
+              `dv:active-project:${userProfile.id}`
+            );
+            const draft = cachedProjectId
+              ? readProjectRecovery(userProfile.id, cachedProjectId)
+              : null;
+            if (draft) {
+              setProject(draft.project);
+              setHasMainClip(
+                draft.project.clips.length > 0 ||
+                  Boolean(draft.project.active_filename || draft.project.is_demo)
+              );
+              const view = readEditorRecovery(userProfile.id, draft.project.id);
+              if (view) {
+                if (RECOVERABLE_TABS.includes(view.activeTab as StudioTab)) {
+                  setActiveTab(view.activeTab as StudioTab);
+                }
+                setTimelineZoom(Math.max(1, Math.min(8, view.timelineZoom)));
+                setInspectorOpen(view.inspectorOpen);
+                setCurrentTime(
+                  Math.max(
+                    0,
+                    Math.min(draft.project.metadata.duration, view.currentTime)
+                  )
+                );
+              } else {
+                setCurrentTime(draft.project.trim_start || 0);
+              }
+              recoveredOffline = true;
+            }
+          } catch (storageError) {
+            console.error("Could not restore the browser project draft.", storageError);
+          }
+          if (recoveredOffline) {
+            showToast(
+              "success",
+              "Restored your latest browser draft. Changes may not sync until the server reconnects."
+            );
+          } else {
+            showToast("error", `Could not load cloud projects: ${(err as Error).message}`);
+          }
         }
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [userProfile?.id]);
+
+  const refreshAuthStatus = useCallback(async () => {
+    try {
+      const status = await fetchMyAuthStatus();
+      setUserProfile(status.profile);
+      if (status.feature_flags) setFeatureFlags(status.feature_flags);
+    } catch {
+      setUserProfile(null);
+      showToast("error", "Could not reach the sign-in service. Check that the backend is running.");
+    } finally {
+      setAuthReady(true);
+    }
+  }, [showToast]);
+
+  const handleEnableLocalAdmin = useCallback(() => {
+    showToast("error", "A signed-in account is required to access the studio.");
+  }, [showToast]);
+
+  useEffect(() => {
+    void refreshAuthStatus();
+  }, [refreshAuthStatus]);
 
   const scheduleSave = useCallback(
     (projectId: string, patch: Parameters<typeof patchProject>[1]) => {
@@ -377,6 +777,129 @@ export function App() {
   const handleChangeTransition = (transition: TransitionConfig) =>
     pushEdit((p) => ({ ...p, transition }), (n) => ({ transition: n.transition }));
 
+  const handleChangeClips = (clips: VideoClipItem[]) =>
+    pushEdit((p) => ({ ...p, clips }), (n) => ({ clips: n.clips }));
+
+  const handleResizeClip = useCallback(
+    (clipId: string, newDuration: number, nextSourceOffset?: number) => {
+      const clampedDur = Math.max(0.5, Number(newDuration.toFixed(2)));
+      const clampedOffset =
+        nextSourceOffset != null
+          ? Math.max(0, Number(nextSourceOffset.toFixed(2)))
+          : undefined;
+      pushEdit(
+        (prev) => {
+          const prevTotal = prev.metadata.duration;
+          let cursor = 0;
+          const nextClips = prev.clips.map((c) => {
+            const dur = c.id === clipId ? clampedDur : Math.max(0.5, c.duration);
+            const item = {
+              ...c,
+              start: Number(cursor.toFixed(2)),
+              duration: Number(dur.toFixed(2)),
+              ...(c.id === clipId && clampedOffset !== undefined
+                ? { source_offset: clampedOffset }
+                : {}),
+            };
+            cursor += dur;
+            return item;
+          });
+          const totalDur = Number(Math.max(0.5, cursor).toFixed(2));
+          const trimWasFull = Math.abs(prev.trim_end - prevTotal) < 0.08;
+          const nextTrimEnd = trimWasFull
+            ? totalDur
+            : Number(
+                Math.min(
+                  totalDur,
+                  Math.max(prev.trim_start + 0.5, prev.trim_end)
+                ).toFixed(2)
+              );
+          const nextTrimStart = Number(
+            Math.min(prev.trim_start, Math.max(0, nextTrimEnd - 0.5)).toFixed(2)
+          );
+          return {
+            ...prev,
+            clips: nextClips,
+            trim_start: nextTrimStart,
+            trim_end: nextTrimEnd,
+            metadata: { ...prev.metadata, duration: totalDur },
+          };
+        },
+        (next) => ({
+          clips: next.clips,
+          trim_start: next.trim_start,
+          trim_end: next.trim_end,
+          metadata: next.metadata,
+        })
+      );
+    },
+    [pushEdit]
+  );
+
+  const handleReorderClip = useCallback(
+    (clipId: string, targetIndex: number) => {
+      const fromIdx = project.clips.findIndex((c) => c.id === clipId);
+      if (fromIdx === -1 || project.clips.length < 2) return;
+      const clampedTarget = Math.max(
+        0,
+        Math.min(project.clips.length - 1, targetIndex)
+      );
+      if (fromIdx === clampedTarget) return;
+      const movedClip = project.clips[fromIdx];
+      const previewOrder = [...project.clips];
+      const [removed] = previewOrder.splice(fromIdx, 1);
+      previewOrder.splice(clampedTarget, 0, removed);
+      let syncCursor = 0;
+      let movedStart = 0;
+      for (const c of previewOrder) {
+        if (c.id === clipId) {
+          movedStart = Number(syncCursor.toFixed(2));
+          break;
+        }
+        syncCursor += c.duration;
+      }
+
+      pushEdit(
+        (prev) => {
+          const prevFrom = prev.clips.findIndex((c) => c.id === clipId);
+          if (prevFrom === -1 || prev.clips.length < 2) return prev;
+          const prevTo = Math.max(
+            0,
+            Math.min(prev.clips.length - 1, targetIndex)
+          );
+          if (prevFrom === prevTo) return prev;
+          const nextOrder = [...prev.clips];
+          const [moved] = nextOrder.splice(prevFrom, 1);
+          nextOrder.splice(prevTo, 0, moved);
+          let cursor = 0;
+          const rippled = nextOrder.map((c) => {
+            const item = { ...c, start: Number(cursor.toFixed(2)) };
+            cursor += c.duration;
+            return item;
+          });
+          const totalDur = Number(Math.max(0.5, cursor).toFixed(2));
+          return {
+            ...prev,
+            clips: rippled,
+            trim_end: totalDur,
+            metadata: { ...prev.metadata, duration: totalDur },
+          };
+        },
+        (next) => ({
+          clips: next.clips,
+          trim_end: next.trim_end,
+          metadata: next.metadata,
+        })
+      );
+      setCurrentTime(movedStart);
+      showToast(
+        "success",
+        `Moved "${movedClip.label}" to Slide ${clampedTarget + 1}.`
+      );
+    },
+    [project.clips, pushEdit, showToast]
+  );
+
   const handleChangeCanvasTransform = (canvas_transform: CanvasTransform) =>
     pushEdit(
       (p) => ({ ...p, canvas_transform }),
@@ -399,36 +922,244 @@ export function App() {
       (n) => ({ normalize_audio: n.normalize_audio })
     );
 
-  const handleSplitCaptionAtPlayhead = useCallback(() => {
-    const target = project.captions.find(
-      (c) => currentTime > c.start + 0.15 && currentTime < c.end - 0.15
+  const handleChangeVideoEffect = (video_effect: VideoEffectConfig | null) => {
+    pushEdit(
+      (p) => ({ ...p, video_effect }),
+      (n) => ({ video_effect: n.video_effect })
     );
-    if (!target) {
-      showToast("error", "Move playhead inside a caption block to split it.");
-      return;
-    }
-    const splitAt = Number(currentTime.toFixed(2));
-    const words = target.text.trim().split(/\s+/);
-    const mid = Math.max(1, Math.ceil(words.length / 2));
-    const firstText = words.slice(0, mid).join(" ");
-    const secondText = words.slice(mid).join(" ") || firstText;
+    showToast(
+      "success",
+      video_effect ? `Applied ${video_effect.name} effect!` : "Cleared video effect."
+    );
+  };
 
-    const firstCap: CaptionSegment = { ...target, end: splitAt, text: firstText };
-    const secondCap: CaptionSegment = {
-      id: `cap-${Date.now()}`,
-      start: splitAt,
-      end: target.end,
-      text: secondText,
-      language: target.language,
-    };
+  const handleSplitCaptionAtPlayhead = useCallback(
+    (atTime?: number) => {
+      if (!selectedItem) {
+        showToast(
+          "error",
+          "Select an element or timeline clip first to split it."
+        );
+        return;
+      }
+      const splitAt = Number(
+        (typeof atTime === "number" ? atTime : currentTime).toFixed(2)
+      );
+      const uid = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 
-    const nextCaps = project.captions
-      .flatMap((c) => (c.id === target.id ? [firstCap, secondCap] : [c]))
-      .sort((a, b) => a.start - b.start);
+      if (selectedItem.kind === "video") {
+        const clip = project.clips.find((c) => c.id === selectedItem.id);
+        if (!clip) {
+          showToast("error", "Selected video clip was not found.");
+          return;
+        }
+        const clipEnd = Number((clip.start + clip.duration).toFixed(2));
+        if (splitAt <= clip.start + 0.25 || splitAt >= clipEnd - 0.25) {
+          showToast(
+            "error",
+            "Place the playhead inside the selected clip to split it."
+          );
+          return;
+        }
+        const firstDur = Number((splitAt - clip.start).toFixed(2));
+        const secondDur = Number((clipEnd - splitAt).toFixed(2));
+        const partOne: VideoClipItem = { ...clip, duration: firstDur };
+        const partTwo: VideoClipItem = {
+          ...clip,
+          id: `clip-${uid}`,
+          label: `${clip.label.replace(/\s*\(Part \d+\)$/i, "")} (Part 2)`,
+          start: splitAt,
+          duration: secondDur,
+          source_offset: clip.image_url
+            ? 0
+            : Number(((clip.source_offset || 0) + firstDur).toFixed(2)),
+          transition: "none",
+        };
+        pushEdit(
+          (prev) => {
+            let cursor = 0;
+            const nextClips = prev.clips
+              .flatMap((c) => (c.id === clip.id ? [partOne, partTwo] : [c]))
+              .map((c) => {
+                const item = { ...c, start: Number(cursor.toFixed(2)) };
+                cursor += c.duration;
+                return item;
+              });
+            return { ...prev, clips: nextClips };
+          },
+          (next) => ({ clips: next.clips })
+        );
+        setSelectedItem({ kind: "video", id: partTwo.id });
+        setSelectedItems([{ kind: "video", id: partTwo.id }]);
+        showToast("success", `Split "${clip.label}" at ${splitAt.toFixed(1)}s.`);
+        return;
+      }
 
-    handleChangeCaptions(nextCaps);
-    setSelectedItem({ kind: "caption", id: secondCap.id });
-  }, [project.captions, currentTime, handleChangeCaptions, showToast]);
+      if (selectedItem.kind === "caption") {
+        const target = project.captions.find((c) => c.id === selectedItem.id);
+        if (!target || splitAt <= target.start + 0.15 || splitAt >= target.end - 0.15) {
+          showToast(
+            "error",
+            "Place the playhead inside the selected caption to split it."
+          );
+          return;
+        }
+        const words = target.text.trim().split(/\s+/);
+        const mid = Math.max(1, Math.ceil(words.length / 2));
+        const firstText = words.slice(0, mid).join(" ");
+        const secondText = words.slice(mid).join(" ") || firstText;
+        const firstCap: CaptionSegment = { ...target, end: splitAt, text: firstText };
+        const secondCap: CaptionSegment = {
+          ...target,
+          id: `cap-${uid}`,
+          start: splitAt,
+          end: target.end,
+          text: secondText,
+          group_id: null,
+        };
+        const nextCaps = project.captions
+          .flatMap((c) => (c.id === target.id ? [firstCap, secondCap] : [c]))
+          .sort((a, b) => a.start - b.start);
+        handleChangeCaptions(nextCaps);
+        setSelectedItem({ kind: "caption", id: secondCap.id });
+        setSelectedItems([{ kind: "caption", id: secondCap.id }]);
+        showToast("success", `Split caption at ${splitAt.toFixed(1)}s.`);
+        return;
+      }
+
+      if (selectedItem.kind === "element") {
+        const el = project.elements.find((item) => item.id === selectedItem.id);
+        if (!el || splitAt <= el.start + 0.2 || splitAt >= el.end - 0.2) {
+          showToast(
+            "error",
+            "Place the playhead inside the selected element to split it."
+          );
+          return;
+        }
+        const firstEl: ShapeElementItem = { ...el, end: splitAt };
+        const secondEl: ShapeElementItem = {
+          ...el,
+          id: `el-${uid}`,
+          start: splitAt,
+          group_id: null,
+        };
+        handleChangeElements(
+          project.elements.flatMap((item) =>
+            item.id === el.id ? [firstEl, secondEl] : [item]
+          )
+        );
+        setSelectedItem({ kind: "element", id: secondEl.id });
+        setSelectedItems([{ kind: "element", id: secondEl.id }]);
+        showToast("success", `Split element at ${splitAt.toFixed(1)}s.`);
+        return;
+      }
+
+      if (selectedItem.kind === "overlay") {
+        const ov = project.overlays.find((item) => item.id === selectedItem.id);
+        if (!ov || splitAt <= ov.start + 0.2 || splitAt >= ov.end - 0.2) {
+          showToast(
+            "error",
+            "Place the playhead inside the selected overlay to split it."
+          );
+          return;
+        }
+        const firstOv: OverlayItem = { ...ov, end: splitAt };
+        const secondOv: OverlayItem = {
+          ...ov,
+          id: `ov-${uid}`,
+          start: splitAt,
+          group_id: null,
+        };
+        handleChangeOverlays(
+          project.overlays.flatMap((item) =>
+            item.id === ov.id ? [firstOv, secondOv] : [item]
+          )
+        );
+        setSelectedItem({ kind: "overlay", id: secondOv.id });
+        setSelectedItems([{ kind: "overlay", id: secondOv.id }]);
+        showToast("success", `Split overlay at ${splitAt.toFixed(1)}s.`);
+        return;
+      }
+
+      if (selectedItem.kind === "music") {
+        const mus = project.music_tracks.find((m) => m.id === selectedItem.id);
+        const musEnd = mus ? mus.start + mus.duration : 0;
+        if (!mus || splitAt <= mus.start + 0.2 || splitAt >= musEnd - 0.2) {
+          showToast(
+            "error",
+            "Place the playhead inside the selected music block to split it."
+          );
+          return;
+        }
+        const firstMus: MusicTrackItem = {
+          ...mus,
+          duration: Number((splitAt - mus.start).toFixed(2)),
+        };
+        const secondMus: MusicTrackItem = {
+          ...mus,
+          id: `mus-${uid}`,
+          start: splitAt,
+          duration: Number((musEnd - splitAt).toFixed(2)),
+        };
+        handleChangeMusicTracks(
+          project.music_tracks.flatMap((m) =>
+            m.id === mus.id ? [firstMus, secondMus] : [m]
+          )
+        );
+        setSelectedItem({ kind: "music", id: secondMus.id });
+        setSelectedItems([{ kind: "music", id: secondMus.id }]);
+        showToast("success", `Split audio block at ${splitAt.toFixed(1)}s.`);
+        return;
+      }
+
+      if (selectedItem.kind === "voiceover") {
+        const vo = project.voiceovers.find((v) => v.id === selectedItem.id);
+        const voEnd = vo ? vo.start + (vo.duration || 2.5) : 0;
+        if (!vo || splitAt <= vo.start + 0.2 || splitAt >= voEnd - 0.2) {
+          showToast(
+            "error",
+            "Place the playhead inside the selected voiceover to split it."
+          );
+          return;
+        }
+        const firstVo: VoiceoverTrackItem = {
+          ...vo,
+          duration: Number((splitAt - vo.start).toFixed(2)),
+        };
+        const secondVo: VoiceoverTrackItem = {
+          ...vo,
+          id: `vo-${uid}`,
+          start: splitAt,
+          duration: Number((voEnd - splitAt).toFixed(2)),
+        };
+        handleChangeVoiceovers(
+          project.voiceovers.flatMap((v) =>
+            v.id === vo.id ? [firstVo, secondVo] : [v]
+          )
+        );
+        setSelectedItem({ kind: "voiceover", id: secondVo.id });
+        setSelectedItems([{ kind: "voiceover", id: secondVo.id }]);
+        showToast("success", `Split voiceover at ${splitAt.toFixed(1)}s.`);
+      }
+    },
+    [
+      selectedItem,
+      currentTime,
+      project.clips,
+      project.captions,
+      project.elements,
+      project.overlays,
+      project.music_tracks,
+      project.voiceovers,
+      pushEdit,
+      handleChangeCaptions,
+      handleChangeElements,
+      handleChangeOverlays,
+      handleChangeMusicTracks,
+      handleChangeVoiceovers,
+      showToast,
+    ]
+  );
 
   // Unified Copy / Paste / Duplicate / Delete for all timeline items
   const buildClipboardFromSelected = useCallback((): ClipboardItem => {
@@ -551,13 +1282,338 @@ export function App() {
     pasteClipboardItem(clipboard, currentTime);
   }, [clipboard, currentTime, pasteClipboardItem, showToast]);
 
+  const expandGroupMembers = useCallback(
+    (item: SelectedTimelineItem, proj: Project): SelectedTimelineItem[] => {
+      let gid: string | null | undefined = null;
+      if (item.kind === "element") {
+        gid = proj.elements.find((e) => e.id === item.id)?.group_id;
+      } else if (item.kind === "overlay") {
+        gid = proj.overlays.find((o) => o.id === item.id)?.group_id;
+      } else if (item.kind === "caption") {
+        gid =
+          proj.captions.find((c) => c.id === item.id)?.group_id ??
+          proj.subtitle_style.group_id;
+      }
+      if (!gid) return [item];
+      const members: SelectedTimelineItem[] = [
+        ...proj.elements
+          .filter((e) => e.group_id === gid)
+          .map((e) => ({ kind: "element" as const, id: e.id })),
+        ...proj.overlays
+          .filter((o) => o.group_id === gid)
+          .map((o) => ({ kind: "overlay" as const, id: o.id })),
+        ...proj.captions
+          .filter((c) => c.group_id === gid)
+          .map((c) => ({ kind: "caption" as const, id: c.id })),
+      ];
+      return members.length > 0 ? members : [item];
+    },
+    []
+  );
+
+  const handleSelectItem = useCallback(
+    (item: SelectedTimelineItem | null, additive = false) => {
+      if (!item) {
+        setSelectedItem(null);
+        setSelectedItems([]);
+        return;
+      }
+      if (additive) {
+        setSelectedItems((prev) => {
+          const exists = prev.some(
+            (s) => s.kind === item.kind && s.id === item.id
+          );
+          let next: SelectedTimelineItem[];
+          if (exists) {
+            next = prev.filter(
+              (s) => !(s.kind === item.kind && s.id === item.id)
+            );
+          } else {
+            const members = expandGroupMembers(item, project);
+            next = [...prev];
+            for (const m of members) {
+              if (!next.some((s) => s.kind === m.kind && s.id === m.id)) {
+                next.push(m);
+              }
+            }
+          }
+          setSelectedItem(next.length > 0 ? next[next.length - 1] : null);
+          return next;
+        });
+        return;
+      }
+      const expanded = expandGroupMembers(item, project);
+      setSelectedItem(item);
+      setSelectedItems(expanded);
+      setSelectedCutIndex(null);
+      setRightTab((t) => (t === "export" || t === "transition" ? "video" : t));
+    },
+    [expandGroupMembers, project]
+  );
+
+  const handleSelectAllCanvasItems = useCallback(() => {
+    const visibleEls = project.elements
+      .filter((el) => currentTime >= el.start && currentTime <= el.end)
+      .map((el) => ({ kind: "element" as const, id: el.id }));
+    const visibleOvs = project.overlays
+      .filter((ov) => currentTime >= ov.start && currentTime <= ov.end)
+      .map((ov) => ({ kind: "overlay" as const, id: ov.id }));
+    const visibleCaps = project.captions
+      .filter((c) => currentTime >= c.start && currentTime <= c.end)
+      .map((c) => ({ kind: "caption" as const, id: c.id }));
+    const all: SelectedTimelineItem[] = [
+      ...visibleEls,
+      ...visibleOvs,
+      ...visibleCaps,
+    ];
+    if (all.length === 0) {
+      showToast("error", "No visible canvas elements at the playhead to select.");
+      return;
+    }
+    setSelectedItems(all);
+    setSelectedItem(all[all.length - 1]);
+    showToast("success", `Selected ${all.length} canvas item(s). Press Ctrl+G to group.`);
+  }, [project.elements, project.overlays, project.captions, currentTime, showToast]);
+
+  const handleGroupSelected = useCallback(() => {
+    if (selectedItems.length < 2) {
+      showToast("error", "Shift+Click 2 or more canvas elements first to group them.");
+      return;
+    }
+    const newGroupId = `grp-${Date.now()}`;
+    const elIds = new Set(
+      selectedItems.filter((s) => s.kind === "element").map((s) => s.id)
+    );
+    const ovIds = new Set(
+      selectedItems.filter((s) => s.kind === "overlay").map((s) => s.id)
+    );
+    const capIds = new Set(
+      selectedItems.filter((s) => s.kind === "caption").map((s) => s.id)
+    );
+
+    pushEdit(
+      (prev) => ({
+        ...prev,
+        elements: prev.elements.map((el) =>
+          elIds.has(el.id) ? { ...el, group_id: newGroupId } : el
+        ),
+        overlays: prev.overlays.map((ov) =>
+          ovIds.has(ov.id) ? { ...ov, group_id: newGroupId } : ov
+        ),
+        captions: prev.captions.map((cap) =>
+          capIds.has(cap.id) ? { ...cap, group_id: newGroupId } : cap
+        ),
+      }),
+      (next) => ({
+        elements: next.elements,
+        overlays: next.overlays,
+        captions: next.captions,
+      })
+    );
+    showToast("success", `Grouped ${selectedItems.length} canvas elements together!`);
+  }, [selectedItems, pushEdit, showToast]);
+
+  const handleUngroupSelected = useCallback(() => {
+    const groupIds = new Set<string>();
+    for (const s of selectedItems) {
+      if (s.kind === "element") {
+        const gid = project.elements.find((e) => e.id === s.id)?.group_id;
+        if (gid) groupIds.add(gid);
+      } else if (s.kind === "overlay") {
+        const gid = project.overlays.find((o) => o.id === s.id)?.group_id;
+        if (gid) groupIds.add(gid);
+      } else if (s.kind === "caption") {
+        const gid =
+          project.captions.find((c) => c.id === s.id)?.group_id ??
+          project.subtitle_style.group_id;
+        if (gid) groupIds.add(gid);
+      }
+    }
+    if (groupIds.size === 0) {
+      showToast("error", "Selected items are not in a group.");
+      return;
+    }
+    pushEdit(
+      (prev) => ({
+        ...prev,
+        elements: prev.elements.map((el) =>
+          el.group_id && groupIds.has(el.group_id)
+            ? { ...el, group_id: null }
+            : el
+        ),
+        overlays: prev.overlays.map((ov) =>
+          ov.group_id && groupIds.has(ov.group_id)
+            ? { ...ov, group_id: null }
+            : ov
+        ),
+        captions: prev.captions.map((cap) =>
+          cap.group_id && groupIds.has(cap.group_id)
+            ? { ...cap, group_id: null }
+            : cap
+        ),
+        subtitle_style:
+          prev.subtitle_style.group_id &&
+          groupIds.has(prev.subtitle_style.group_id)
+            ? { ...prev.subtitle_style, group_id: null }
+            : prev.subtitle_style,
+      }),
+      (next) => ({
+        elements: next.elements,
+        overlays: next.overlays,
+        captions: next.captions,
+        subtitle_style: next.subtitle_style,
+      })
+    );
+    showToast("success", "Ungrouped elements.");
+  }, [
+    selectedItems,
+    project.elements,
+    project.overlays,
+    project.captions,
+    project.subtitle_style.group_id,
+    pushEdit,
+    showToast,
+  ]);
+
   const handleDuplicateSelected = useCallback(() => {
+    if (selectedItems.length > 1) {
+      const uid = Date.now();
+      const vidIds = new Set(
+        selectedItems.filter((s) => s.kind === "video").map((s) => s.id)
+      );
+      const capIds = new Set(
+        selectedItems.filter((s) => s.kind === "caption").map((s) => s.id)
+      );
+      const voIds = new Set(
+        selectedItems.filter((s) => s.kind === "voiceover").map((s) => s.id)
+      );
+      const musIds = new Set(
+        selectedItems.filter((s) => s.kind === "music").map((s) => s.id)
+      );
+      const elIds = new Set(
+        selectedItems.filter((s) => s.kind === "element").map((s) => s.id)
+      );
+      const ovIds = new Set(
+        selectedItems.filter((s) => s.kind === "overlay").map((s) => s.id)
+      );
+      const dupVids = project.clips
+        .filter((c) => vidIds.has(c.id))
+        .map((c, idx) => ({
+          ...c,
+          id: `clip-${uid}-${idx}`,
+          label: `${c.label} Copy`,
+        }));
+      const dupCaps = project.captions
+        .filter((c) => capIds.has(c.id))
+        .map((c, idx) => ({
+          ...c,
+          id: `cap-${uid}-${idx}`,
+          start: Number((c.start + 0.4).toFixed(2)),
+          end: Number((c.end + 0.4).toFixed(2)),
+          group_id: null,
+        }));
+      const dupVos = project.voiceovers
+        .filter((v) => voIds.has(v.id))
+        .map((v, idx) => ({
+          ...v,
+          id: `vo-${uid}-${idx}`,
+          start: Number((v.start + 0.4).toFixed(2)),
+        }));
+      const dupMus = project.music_tracks
+        .filter((m) => musIds.has(m.id))
+        .map((m, idx) => ({
+          ...m,
+          id: `mus-${uid}-${idx}`,
+          start: Number((m.start + 0.4).toFixed(2)),
+        }));
+      const dupEls = project.elements
+        .filter((e) => elIds.has(e.id))
+        .map((e, idx) => ({
+          ...e,
+          id: `el-${uid}-${idx}`,
+          x: Math.min(94, Number((e.x + 4).toFixed(1))),
+          y: Math.min(94, Number((e.y + 4).toFixed(1))),
+          group_id: null,
+        }));
+      const dupOvs = project.overlays
+        .filter((o) => ovIds.has(o.id))
+        .map((o, idx) => ({
+          ...o,
+          id: `ov-${uid}-${idx}`,
+          x: Math.min(94, Number((o.x + 4).toFixed(1))),
+          y: Math.min(94, Number((o.y + 4).toFixed(1))),
+          group_id: null,
+        }));
+      const nextSel: SelectedTimelineItem[] = [
+        ...dupVids.map((c) => ({ kind: "video" as const, id: c.id })),
+        ...dupCaps.map((c) => ({ kind: "caption" as const, id: c.id })),
+        ...dupVos.map((v) => ({ kind: "voiceover" as const, id: v.id })),
+        ...dupMus.map((m) => ({ kind: "music" as const, id: m.id })),
+        ...dupEls.map((e) => ({ kind: "element" as const, id: e.id })),
+        ...dupOvs.map((o) => ({ kind: "overlay" as const, id: o.id })),
+      ];
+      if (nextSel.length === 0) return;
+      pushEdit(
+        (prev) => {
+          let cursor = 0;
+          const allClips = [...prev.clips, ...dupVids].map((c) => {
+            const item = { ...c, start: Number(cursor.toFixed(2)) };
+            cursor += c.duration;
+            return item;
+          });
+          const totalDur = Number(
+            Math.max(prev.metadata.duration || 0, cursor).toFixed(2)
+          );
+          return {
+            ...prev,
+            clips: allClips,
+            captions: [...prev.captions, ...dupCaps].sort((a, b) => a.start - b.start),
+            voiceovers: [...prev.voiceovers, ...dupVos].sort((a, b) => a.start - b.start),
+            music_tracks: [...prev.music_tracks, ...dupMus].sort((a, b) => a.start - b.start),
+            elements: [...prev.elements, ...dupEls],
+            overlays: [...prev.overlays, ...dupOvs],
+            trim_end: dupVids.length > 0 ? totalDur : prev.trim_end,
+            metadata:
+              dupVids.length > 0
+                ? { ...prev.metadata, duration: totalDur }
+                : prev.metadata,
+          };
+        },
+        (next) => ({
+          clips: next.clips,
+          captions: next.captions,
+          voiceovers: next.voiceovers,
+          music_tracks: next.music_tracks,
+          elements: next.elements,
+          overlays: next.overlays,
+          trim_end: next.trim_end,
+          metadata: next.metadata,
+        })
+      );
+      setSelectedItems(nextSel);
+      setSelectedItem(nextSel[nextSel.length - 1] ?? null);
+      showToast("success", `Duplicated ${nextSel.length} items.`);
+      return;
+    }
     const clip = buildClipboardFromSelected();
     if (!clip) return;
     const baseStart =
       "start" in clip.item ? clip.item.start : currentTime;
     pasteClipboardItem(clip, baseStart + 0.4);
-  }, [buildClipboardFromSelected, currentTime, pasteClipboardItem]);
+  }, [
+    selectedItems,
+    project.clips,
+    project.captions,
+    project.voiceovers,
+    project.music_tracks,
+    project.elements,
+    project.overlays,
+    pushEdit,
+    buildClipboardFromSelected,
+    currentTime,
+    pasteClipboardItem,
+    showToast,
+  ]);
 
   const SLIDE_COLORS = ["#161d2b", "#1d182b", "#142422", "#261b18", "#1a2232"];
 
@@ -618,6 +1674,19 @@ export function App() {
         }
       }
 
+      setMediaLibrary((prev) => [
+        {
+          id: `lib-${Date.now()}`,
+          kind: "video",
+          name: file.name,
+          duration: probedDur,
+          url: objUrl,
+          filename: serverFilename,
+          bg_color: "#1c2436",
+        },
+        ...prev,
+      ]);
+
       pushEdit(
         (prev) => {
           let cursor = 0;
@@ -633,6 +1702,8 @@ export function App() {
             localUrl: objUrl,
             start: Number(cursor.toFixed(2)),
             duration: probedDur,
+            source_duration: probedDur,
+            bg_color: "#0b0d12",
           };
           const totalDur = Number((cursor + probedDur).toFixed(2));
           return {
@@ -654,6 +1725,77 @@ export function App() {
   );
 
   const handleDeleteSelected = useCallback(() => {
+    if (selectedItems.length > 1) {
+      const vidIds = new Set(
+        selectedItems.filter((s) => s.kind === "video").map((s) => s.id)
+      );
+      const capIds = new Set(
+        selectedItems.filter((s) => s.kind === "caption").map((s) => s.id)
+      );
+      const voIds = new Set(
+        selectedItems.filter((s) => s.kind === "voiceover").map((s) => s.id)
+      );
+      const musIds = new Set(
+        selectedItems.filter((s) => s.kind === "music").map((s) => s.id)
+      );
+      const elIds = new Set(
+        selectedItems.filter((s) => s.kind === "element").map((s) => s.id)
+      );
+      const ovIds = new Set(
+        selectedItems.filter((s) => s.kind === "overlay").map((s) => s.id)
+      );
+      if (vidIds.size > 0) setIsPlaying(false);
+      pushEdit(
+        (prev) => {
+          const remainingClips = prev.clips.filter((c) => !vidIds.has(c.id));
+          let cursor = 0;
+          const rippled = remainingClips.map((c) => {
+            const item = { ...c, start: Number(cursor.toFixed(2)) };
+            cursor += c.duration;
+            return item;
+          });
+          const totalDur = Number(cursor.toFixed(2));
+          if (vidIds.size > 0 && rippled.length === 0) {
+            setHasMainClip(false);
+            setLocalVideoUrl(null);
+          }
+          return {
+            ...prev,
+            clips: vidIds.size > 0 ? rippled : prev.clips,
+            active_filename:
+              vidIds.size > 0 && rippled.length === 0 ? "" : prev.active_filename,
+            is_demo:
+              vidIds.size > 0 && rippled.length === 0 ? false : prev.is_demo,
+            trim_start: vidIds.size > 0 ? 0 : prev.trim_start,
+            trim_end: vidIds.size > 0 ? totalDur : prev.trim_end,
+            metadata:
+              vidIds.size > 0
+                ? { ...prev.metadata, duration: totalDur }
+                : prev.metadata,
+            captions: prev.captions.filter((c) => !capIds.has(c.id)),
+            voiceovers: prev.voiceovers.filter((v) => !voIds.has(v.id)),
+            music_tracks: prev.music_tracks.filter((m) => !musIds.has(m.id)),
+            elements: prev.elements.filter((e) => !elIds.has(e.id)),
+            overlays: prev.overlays.filter((o) => !ovIds.has(o.id)),
+          };
+        },
+        (next) => ({
+          clips: next.clips,
+          trim_start: next.trim_start,
+          trim_end: next.trim_end,
+          metadata: next.metadata,
+          captions: next.captions,
+          voiceovers: next.voiceovers,
+          music_tracks: next.music_tracks,
+          elements: next.elements,
+          overlays: next.overlays,
+        })
+      );
+      setSelectedItem(null);
+      setSelectedItems([]);
+      showToast("success", `Deleted ${selectedItems.length} selected items.`);
+      return;
+    }
     if (!selectedItem) return;
     if (selectedItem.kind === "video") {
       setIsPlaying(false);
@@ -713,10 +1855,13 @@ export function App() {
       );
     }
     setSelectedItem(null);
+    setSelectedItems([]);
     showToast("success", `Deleted ${selectedItem.kind}.`);
   }, [
     selectedItem,
+    selectedItems,
     project,
+    pushEdit,
     handleChangeCaptions,
     handleChangeVoiceovers,
     handleChangeMusicTracks,
@@ -746,7 +1891,7 @@ export function App() {
         e.key === "F3" ||
         e.key === "F7" ||
         (mod && e.shiftKey && (key === "i" || key === "j" || key === "c" || key === "k")) ||
-        (mod && (key === "u" || key === "p" || key === "f" || key === "g" || key === "h" || key === "j" || key === "k" || key === "l" || key === "r")) ||
+        (mod && (key === "u" || key === "p" || key === "f" || key === "h" || key === "j" || key === "k" || key === "l" || key === "r")) ||
         (e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight"));
 
       if (isDevToolsShortcut) {
@@ -759,7 +1904,7 @@ export function App() {
       if (mod && key === "s") {
         e.preventDefault();
         e.stopPropagation();
-        showToast("success", "Project state saved locally.");
+        showToast("success", "Your project saves automatically as you edit.");
         return;
       }
 
@@ -805,13 +1950,27 @@ export function App() {
         handlePasteClipboard();
         return;
       }
+      if (mod && key === "a") {
+        e.preventDefault();
+        handleSelectAllCanvasItems();
+        return;
+      }
+      if (mod && key === "g") {
+        e.preventDefault();
+        if (e.shiftKey) {
+          handleUngroupSelected();
+        } else {
+          handleGroupSelected();
+        }
+        return;
+      }
       if (mod && key === "d") {
         e.preventDefault();
         handleDuplicateSelected();
         return;
       }
       if (e.key === "Delete" || e.key === "Backspace") {
-        if (selectedItem) {
+        if (selectedItem || selectedItems.length > 0) {
           e.preventDefault();
           handleDeleteSelected();
         }
@@ -825,21 +1984,6 @@ export function App() {
       if (key === "s" && !mod) {
         e.preventDefault();
         handleSplitCaptionAtPlayhead();
-        return;
-      }
-      if (key === "i" && !mod) {
-        e.preventDefault();
-        const end = project.trim_end || project.metadata.duration || 5;
-        handleTrimChange(Math.min(currentTime, end - 0.3), end);
-        return;
-      }
-      if (key === "o" && !mod) {
-        e.preventDefault();
-        const dur = project.metadata.duration || 5;
-        handleTrimChange(
-          project.trim_start,
-          Math.max(project.trim_start + 0.3, Math.min(dur, currentTime))
-        );
         return;
       }
       if (e.key === "ArrowLeft") {
@@ -861,6 +2005,7 @@ export function App() {
       if (e.key === "Escape") {
         setShowShortcuts(false);
         setSelectedItem(null);
+        setSelectedItems([]);
       }
     };
 
@@ -884,9 +2029,13 @@ export function App() {
     handlePasteClipboard,
     handleDuplicateSelected,
     handleDeleteSelected,
+    handleSelectAllCanvasItems,
+    handleGroupSelected,
+    handleUngroupSelected,
     handleSplitCaptionAtPlayhead,
     handleTrimChange,
     selectedItem,
+    selectedItems.length,
     currentTime,
     project.trim_start,
     project.trim_end,
@@ -898,6 +2047,13 @@ export function App() {
     try {
       setIsBusy("load");
       const loaded = await fetchProject(projectId);
+      if (userProfile) {
+        try {
+          localStorage.setItem(`dv:active-project:${userProfile.id}`, projectId);
+        } catch (err) {
+          showToast("error", `Could not remember the selected project: ${(err as Error).message}`);
+        }
+      }
       setLocalVideoUrl(null);
       setIsPlaying(false);
       setProject(loaded);
@@ -911,6 +2067,76 @@ export function App() {
       showToast("error", (err as Error).message);
     } finally {
       setIsBusy(null);
+    }
+  };
+
+  const handleOpenAccountPanel = async () => {
+    setShowAccountPanel(true);
+    setIsLoadingHistory(true);
+    try {
+      setHistoryEntries(await fetchMyProjectHistory());
+    } catch (err) {
+      showToast("error", `Could not load project history: ${(err as Error).message}`);
+    } finally {
+      setIsLoadingHistory(false);
+    }
+  };
+
+  const handleRestoreHistory = async (entry: ProjectHistoryEntry) => {
+    if (!window.confirm(`Restore "${entry.project_title}" to this saved version?`)) {
+      return;
+    }
+    try {
+      setIsBusy("restore");
+      const restored = await restoreMyProjectHistory(entry.id);
+      setProject(restored);
+      setProjects(await fetchProjects());
+      setHasMainClip(
+        restored.clips.length > 0 ||
+          Boolean(restored.active_filename || restored.is_demo)
+      );
+      setHistory([]);
+      setFuture([]);
+      setSelectedItem(null);
+      setCurrentTime(0);
+      setLastExport(null);
+      setShowAccountPanel(false);
+      showToast("success", `Restored "${entry.project_title}".`);
+    } catch (err) {
+      showToast("error", `Could not restore this version: ${(err as Error).message}`);
+    } finally {
+      setIsBusy(null);
+    }
+  };
+
+  const handleDeleteMyAccount = async () => {
+    if (
+      !window.confirm(
+        "Permanently delete your account, projects, edit history, and uploaded media? This cannot be undone."
+      )
+    ) {
+      return;
+    }
+    try {
+      setIsDeletingAccount(true);
+      await deleteMyAccount();
+      const accountId = userProfile?.id;
+      if (accountId) {
+        const cachePrefix = `dv:project:${accountId}:`;
+        for (let index = localStorage.length - 1; index >= 0; index -= 1) {
+          const key = localStorage.key(index);
+          if (key?.startsWith(cachePrefix)) localStorage.removeItem(key);
+        }
+        localStorage.removeItem(`dv:active-project:${accountId}`);
+        localStorage.removeItem(editorRecoveryKey(accountId));
+      }
+      setHistoryEntries([]);
+      setShowAccountPanel(false);
+      setUserProfile(null);
+    } catch (err) {
+      showToast("error", `Could not delete your account: ${(err as Error).message}`);
+    } finally {
+      setIsDeletingAccount(false);
     }
   };
 
@@ -941,6 +2167,17 @@ export function App() {
       });
 
       setLocalVideoUrl(objUrl);
+      setMediaLibrary((prev) => [
+        {
+          id: `lib-${Date.now()}`,
+          kind: "video",
+          name: file.name,
+          duration: probedDur,
+          url: objUrl,
+          bg_color: "#1c2436",
+        },
+        ...prev,
+      ]);
       setProject((prev) => ({
         ...prev,
         id: "local_demo",
@@ -980,6 +2217,17 @@ export function App() {
       setIsBusy("upload");
       const created = await uploadProjectVideo(file);
       setLocalVideoUrl(null);
+      setMediaLibrary((prev) => [
+        {
+          id: `lib-${Date.now()}`,
+          kind: "video",
+          name: file.name,
+          duration: created.metadata.duration || 5,
+          filename: created.active_filename,
+          bg_color: "#1c2436",
+        },
+        ...prev,
+      ]);
       setProject(created);
       setHasMainClip(true);
       setHistory([]);
@@ -987,6 +2235,7 @@ export function App() {
       setSelectedItem(null);
       setCurrentTime(0);
       setProjects(await fetchProjects());
+      setHasMainClip(true);
       showToast("success", `Uploaded ${file.name}. Next upload will append after it!`);
     } catch (err) {
       showToast("error", (err as Error).message);
@@ -994,6 +2243,290 @@ export function App() {
       setIsBusy(null);
     }
   };
+
+  const handleImportAnyMediaFiles = async (files: File[]) => {
+    const importedItems: MediaLibraryItem[] = [];
+
+    for (const [index, file] of files.entries()) {
+      const displayName = file.webkitRelativePath || file.name;
+      const ext = file.name.split(".").pop()?.toLowerCase() || "";
+      const isImage =
+        file.type.startsWith("image/") ||
+        ["jpg", "jpeg", "png", "webp", "gif"].includes(ext);
+      const isAudio =
+        file.type.startsWith("audio/") ||
+        ["mp3", "wav", "ogg", "m4a", "aac"].includes(ext);
+      const isVideo =
+        file.type.startsWith("video/") ||
+        ["mp4", "mov", "webm", "mkv", "avi", "m4v", "mpeg", "mpg"].includes(ext);
+      if (!isImage && !isAudio && !isVideo) {
+        showToast("error", `Unsupported media file: ${displayName}`);
+        continue;
+      }
+
+      const uploaded = await handleUploadAsset(file);
+      let duration = uploaded?.duration || 0;
+      if (!duration && (isAudio || isVideo)) {
+        const probeUrl = URL.createObjectURL(file);
+        const media = isAudio ? new Audio() : document.createElement("video");
+        media.preload = "metadata";
+        duration = await new Promise<number>((resolve) => {
+          const finish = (value: number) => {
+            window.clearTimeout(timeout);
+            URL.revokeObjectURL(probeUrl);
+            resolve(Number.isFinite(value) && value > 0 ? value : 0);
+          };
+          const timeout = window.setTimeout(() => finish(0), 10000);
+          media.onloadedmetadata = () => finish(media.duration);
+          media.onerror = () => finish(0);
+          media.src = probeUrl;
+        });
+      }
+      const filename = uploaded?.filename || "";
+      const localUrl = filename ? "" : URL.createObjectURL(file);
+      importedItems.push({
+        id: `lib-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 8)}`,
+        kind: isImage ? "image" : isAudio ? "audio" : "video",
+        name: displayName,
+        duration: duration || (isImage ? 6 : isAudio ? 15 : 5),
+        url: filename
+          ? `/api/media/uploads/${encodeURIComponent(filename)}`
+          : localUrl,
+        filename,
+        bg_color: isImage ? "#2b1e3d" : isAudio ? "#1e1b4b" : "#1c2436",
+      });
+    }
+
+    if (importedItems.length) {
+      setMediaLibrary((prev) => [...importedItems, ...prev]);
+      showToast(
+        "success",
+        `Added ${importedItems.length} media file${importedItems.length === 1 ? "" : "s"} to the library. Drag or click to use them.`
+      );
+    }
+  };
+
+  const handleAddLibraryMediaToTimeline = (
+    item: MediaLibraryItem,
+    atTime = currentTime
+  ) => {
+    setLastExport(null);
+    if (item.kind === "audio") {
+      const isSfx = item.category === "sfx" || item.duration <= 4;
+      const startAt = Number(Math.max(0, atTime).toFixed(2));
+      const maxSpan = Math.max(project.metadata.duration || 15, item.duration >= 60 ? 30 : item.duration);
+      const dur = isSfx
+        ? Math.max(0.3, item.duration)
+        : Math.max(1, Math.min(item.duration, maxSpan));
+      handleChangeMusicTracks([
+        ...project.music_tracks,
+        {
+          id: `mus-${Date.now()}`,
+          title: item.name,
+          source: isSfx ? "sfx" : "local",
+          filename: item.filename || "",
+          audioUrl: item.url,
+          start: startAt,
+          duration: dur,
+          volume: isSfx ? 0.85 : 0.55,
+        },
+      ]);
+      showToast(
+        "success",
+        isSfx
+          ? `Added SFX ${item.name} at ${startAt.toFixed(1)}s.`
+          : `Added ${item.name} to Audio Track.`
+      );
+      return;
+    }
+
+    if (item.kind === "image") {
+      const start = Number(Math.max(0, atTime).toFixed(2));
+      const maxD = project.metadata.duration || 12;
+      const ov: OverlayItem = {
+        id: `ov-${Date.now()}`,
+        kind: item.url || item.filename ? "image" : "badge",
+        label: item.name,
+        filename: item.filename || "",
+        localUrl: item.url,
+        x: 50,
+        y: 50,
+        width: 30,
+        opacity: 1,
+        bg_color: item.bg_color || "#7c2d5c",
+        text_color: "#FFFFFF",
+        start,
+        end: Number(Math.min(maxD, start + item.duration).toFixed(2)),
+      };
+      handleChangeOverlays([...project.overlays, ov]);
+      handleSelectItem({ kind: "overlay", id: ov.id }, false);
+      showToast("success", `Added ${item.name} to canvas.`);
+      return;
+    }
+
+    pushEdit(
+      (prev) => {
+        const hasUntouchedSlideOnly =
+          prev.clips.length === 1 &&
+          !prev.clips[0].filename &&
+          !prev.clips[0].localUrl &&
+          prev.clips[0].label.startsWith("Slide 1");
+        const baseClips = hasUntouchedSlideOnly ? [] : prev.clips;
+        const sortedClips = [...baseClips].sort((a, b) => a.start - b.start);
+        const insertIndex = sortedClips.findIndex((clip) => clip.start >= atTime);
+        const actualInsertIndex = insertIndex < 0 ? sortedClips.length : insertIndex;
+        const startAt =
+          actualInsertIndex < sortedClips.length
+            ? sortedClips[actualInsertIndex].start
+            : sortedClips.reduce(
+                (end, clip) => Math.max(end, clip.start + clip.duration),
+                0
+              );
+        const newClip: VideoClipItem = {
+          id: `clip-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          label: item.name,
+          filename: item.filename || "",
+          source_url: item.sourceUrl,
+          localUrl: item.url,
+          start: Number(startAt.toFixed(2)),
+          duration: item.duration || 10,
+          source_duration: item.source_duration ?? item.duration ?? 10,
+          sample_scene: item.sample_scene,
+          bg_color: item.bg_color || "#1e3a5f",
+        };
+        const nextClips = [
+          ...sortedClips.slice(0, actualInsertIndex),
+          newClip,
+          ...sortedClips.slice(actualInsertIndex).map((clip) => ({
+            ...clip,
+            start: Number((clip.start + newClip.duration).toFixed(2)),
+          })),
+        ];
+        const totalDur = nextClips.reduce(
+          (end, clip) => Math.max(end, clip.start + clip.duration),
+          0
+        );
+        return {
+          ...prev,
+          clips: nextClips,
+          trim_end: totalDur,
+          metadata: { ...prev.metadata, duration: totalDur },
+        };
+      },
+      (next) => ({
+        clips: next.clips,
+        trim_end: next.trim_end,
+        metadata: next.metadata,
+      })
+    );
+    setHasMainClip(true);
+    showToast("success", `Added ${item.name} (${item.duration}s) to timeline.`);
+  };
+
+  const handleAddStockVideoToTimeline = (video: StockVideoItem) => {
+    const name = video.tags.split(",")[0]?.trim() || `Pixabay video ${video.id}`;
+    handleAddLibraryMediaToTimeline({
+      id: `pixabay-${video.id}`,
+      kind: "video",
+      name,
+      duration: video.duration,
+      source_duration: video.duration,
+      url: video.video_url,
+      sourceUrl: video.video_url,
+      thumbnailUrl: video.thumbnail_url || undefined,
+      bg_color: "#1c2436",
+    });
+  };
+
+  const handleSetMediaAsCanvasBackground = (item: MediaLibraryItem) => {
+    if (item.kind !== "image" && item.kind !== "video") return;
+
+    const start = 0;
+    const overlay: OverlayItem = {
+      id: `ov-bg-${Date.now()}`,
+      kind: item.kind,
+      label: item.name,
+      filename: item.filename || "",
+      localUrl: item.url,
+      x: 50,
+      y: 50,
+      width: 100,
+      opacity: 1,
+      bg_color: "transparent",
+      text_color: "#FFFFFF",
+      start,
+      end: Math.max(project.metadata.duration || 12, item.duration),
+    };
+    handleChangeOverlays([...project.overlays, overlay]);
+    handleSelectItem({ kind: "overlay", id: overlay.id }, false);
+    showToast("success", `Added ${item.name} as a movable canvas background.`);
+  };
+
+  const handleAddOverlayAsNextSlide = useCallback(
+    (overlayId: string) => {
+      const ov = project.overlays.find((o) => o.id === overlayId);
+      if (!ov || (ov.kind !== "image" && ov.kind !== "video")) return;
+      const imageUrl =
+        ov.kind === "image"
+          ? ov.localUrl ||
+            (ov.filename ? `/api/media/uploads/${encodeURIComponent(ov.filename)}` : undefined)
+          : undefined;
+      const videoUrl =
+        ov.kind === "video"
+          ? ov.localUrl ||
+            (ov.filename ? `/api/media/uploads/${encodeURIComponent(ov.filename)}` : undefined)
+          : undefined;
+      const newClipId = `clip-${Date.now()}`;
+      const createdStart = Number(
+        project.clips.reduce((acc, c) => acc + c.duration, 0).toFixed(2)
+      );
+
+      pushEdit(
+        (prev) => {
+          let cursor = 0;
+          const rippled = prev.clips.map((c) => {
+            const item = { ...c, start: Number(cursor.toFixed(2)) };
+            cursor += c.duration;
+            return item;
+          });
+          const slideStart = Number(cursor.toFixed(2));
+          const slideDur = Math.max(
+            2,
+            Number((ov.end - ov.start || 5).toFixed(2))
+          );
+          const nextClip: VideoClipItem = {
+            id: newClipId,
+            label: ov.label || "Image Slide",
+            filename: ov.filename || "",
+            ...(imageUrl ? { image_url: imageUrl } : {}),
+            ...(videoUrl ? { localUrl: videoUrl, source_url: videoUrl } : {}),
+            start: slideStart,
+            duration: slideDur,
+            source_duration: slideDur,
+            bg_color: "#0b0d12",
+          };
+          const totalDur = Number((cursor + nextClip.duration).toFixed(2));
+          return {
+            ...prev,
+            clips: [...rippled, nextClip],
+            trim_end: totalDur,
+            metadata: { ...prev.metadata, duration: totalDur },
+          };
+        },
+        (next) => ({
+          clips: next.clips,
+          trim_end: next.trim_end,
+          metadata: next.metadata,
+        })
+      );
+      setIsPlaying(false);
+      setHasMainClip(true);
+      setCurrentTime(createdStart);
+      handleSelectItem({ kind: "video", id: newClipId }, false);
+      showToast("success", `Added "${ov.label}" as Next Slide!`);
+    },
+    [handleSelectItem, project.clips, project.overlays, pushEdit, showToast]
+  );
 
   const handleCreateBlankProject = async (
     name: string,
@@ -1069,101 +2602,6 @@ export function App() {
     } finally {
       setIsBusy(null);
     }
-  };
-
-  const handleApplyTemplate = (
-    tpl: StudioTemplate,
-    replaceCaptions: boolean
-  ) => {
-    const dur = project.metadata.duration || 12;
-    pushEdit(
-      (prev) => {
-        const nextStyle: SubtitleStyle = {
-          ...prev.subtitle_style,
-          font_family: tpl.font_family,
-          font_weight: tpl.font_weight,
-          font_size: tpl.font_size,
-          text_color: tpl.text_color,
-          bg_color: tpl.bg_color,
-          bg_opacity: tpl.bg_opacity,
-          outline_color: tpl.outline_color,
-          outline_width: tpl.outline_width,
-          position: tpl.position,
-          pos_x: 50,
-          pos_y:
-            tpl.position === "top" ? 14 : tpl.position === "center" ? 50 : 86,
-          animation: tpl.animation,
-          bold:
-            tpl.font_weight === "bold" ||
-            tpl.font_weight === "extrabold" ||
-            tpl.font_weight === "black",
-          italic: tpl.font_weight === "italic",
-        };
-        const nextOverlays: OverlayItem[] = tpl.overlay_badge
-          ? [
-              {
-                id: `tpl-ov-${Date.now()}`,
-                kind: "badge",
-                label: tpl.overlay_badge,
-                filename: "",
-                x: 83,
-                y: 12,
-                width: 18,
-                opacity: 0.95,
-                bg_color: tpl.bg_opacity > 0.1 ? tpl.bg_color : "#0075FF",
-                text_color: "#FFFFFF",
-                start: 0,
-                end: dur,
-              },
-            ]
-          : prev.overlays;
-        const nextElements: ShapeElementItem[] = tpl.shape_pattern
-          ? [
-              {
-                id: `tpl-el-${Date.now()}`,
-                shape: tpl.shape_pattern.shape,
-                pattern: tpl.shape_pattern.pattern,
-                fill_color: tpl.shape_pattern.fill_color,
-                stroke_color: "#FFFFFF",
-                opacity: 0.65,
-                x: tpl.shape_pattern.pattern === "frame" ? 50 : 16,
-                y: tpl.shape_pattern.pattern === "frame" ? 50 : 20,
-                width: tpl.shape_pattern.pattern === "frame" ? 94 : 18,
-                height: tpl.shape_pattern.pattern === "frame" ? 90 : 18,
-                rotation: 0,
-                start: 0,
-                end: dur,
-              },
-            ]
-          : prev.elements;
-        const nextCaptions =
-          replaceCaptions || prev.captions.length === 0
-            ? tpl.sample_captions.map((c, i) => ({
-                id: `tpl-cap-${i + 1}`,
-                start: c.start,
-                end: Math.min(dur, c.end),
-                text: c.text,
-              }))
-            : prev.captions;
-
-        return {
-          ...prev,
-          subtitle_style: nextStyle,
-          transition: {
-            ...prev.transition,
-            intro_transition: tpl.intro_transition,
-            outro_transition: tpl.outro_transition,
-          },
-          overlays: nextOverlays,
-          elements: nextElements,
-          captions: nextCaptions,
-        };
-      },
-      (next) => fullPatch(next)
-    );
-    setAnimReplayKey((k) => k + 1);
-    setPreviewTx({ xfade: tpl.intro_transition, key: Date.now() });
-    showToast("success", `Applied template: ${tpl.name}`);
   };
 
   const handleUploadAsset = async (file: File) => {
@@ -1324,24 +2762,83 @@ export function App() {
     }
   };
 
+  const triggerBrowserDownload = useCallback(
+    async (url: string, filename: string) => {
+      try {
+        let href = url;
+        let tempUrl: string | null = null;
+        if (!url.startsWith("blob:") && !url.startsWith("data:")) {
+          const resp = await fetch(url);
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const blob = await resp.blob();
+          href = URL.createObjectURL(blob);
+          tempUrl = href;
+        }
+        const dl = document.createElement("a");
+        dl.style.display = "none";
+        dl.href = href;
+        dl.download = filename;
+        document.body.appendChild(dl);
+        dl.click();
+        window.setTimeout(() => {
+          dl.remove();
+          if (tempUrl) URL.revokeObjectURL(tempUrl);
+        }, 2000);
+      } catch (err) {
+        showToast("error", `Download failed: ${(err as Error).message}`);
+      }
+    },
+    [showToast]
+  );
+
   const handleExportMp4 = async (opts: {
     burn_subtitles: boolean;
     normalize_audio: boolean;
     include_srt: boolean;
+    format?: "MP4" | "WebM";
+    fps?: number;
+    quality?: string;
   }): Promise<ExportResult | null> => {
     try {
       setIsBusy("export");
       setLastExport(null);
       setExportProgress(5);
-      if (backendOnline && project.active_filename && capabilities?.ffmpeg) {
-        const result = await exportProjectMp4(project.id, opts);
-        setLastExport(result);
-        const dl = document.createElement("a");
-        dl.href = result.mp4_url;
-        dl.download = result.mp4_filename;
-        dl.click();
-        showToast("success", `Exported ${result.mp4_filename} to outputs/`);
-        return result;
+
+      const hasBrowserOnlyEdits =
+        opts.format === "WebM" ||
+        project.elements.length > 0 ||
+        project.draw_strokes.length > 0 ||
+        project.overlays.some((ov) => Boolean(ov.preset_id)) ||
+        project.overlays.some((ov) => Boolean(ov.keyframes?.length)) ||
+        project.clips.some((clip) => Boolean(clip.speed_curve?.length)) ||
+        project.clips.some((c) => Boolean(c.localUrl) || !c.filename);
+
+      const serverAllowed =
+        userProfile?.role === "admin" ||
+        featureFlags.free_user_server_export_enabled;
+
+      if (
+        serverAllowed &&
+        backendOnline &&
+        project.active_filename &&
+        capabilities?.ffmpeg &&
+        project.id !== "local_demo" &&
+        !hasBrowserOnlyEdits
+      ) {
+        try {
+          await patchProject(project.id, project);
+          const result = await exportProjectMp4(project.id, {
+            burn_subtitles: opts.burn_subtitles,
+            normalize_audio: opts.normalize_audio,
+            include_srt: opts.include_srt,
+          });
+          setLastExport(result);
+          await triggerBrowserDownload(result.mp4_url, result.mp4_filename);
+          showToast("success", `Exported ${result.mp4_filename}! Click Save below if blocked.`);
+          return result;
+        } catch {
+          // Fall back cleanly to browser canvas export if FFmpeg backend fails
+        }
       }
 
       const clientOut = await exportProjectInBrowser(
@@ -1350,6 +2847,9 @@ export function App() {
         {
           burn_subtitles: opts.burn_subtitles,
           include_srt: opts.include_srt,
+          format: opts.format,
+          fps: opts.fps,
+          quality: opts.quality,
         },
         (pct) => setExportProgress(pct)
       );
@@ -1361,11 +2861,13 @@ export function App() {
         srt_url: clientOut.srtUrl,
       };
       setLastExport(result);
-      const dl = document.createElement("a");
-      dl.href = clientOut.videoUrl;
-      dl.download = clientOut.videoFilename;
-      dl.click();
-      showToast("success", `Downloaded ${clientOut.videoFilename}!`);
+      await triggerBrowserDownload(clientOut.videoUrl, clientOut.videoFilename);
+      if (clientOut.srtUrl && clientOut.srtFilename) {
+        window.setTimeout(() => {
+          void triggerBrowserDownload(clientOut.srtUrl!, clientOut.srtFilename!);
+        }, 400);
+      }
+      showToast("success", `Exported ${clientOut.videoFilename}!`);
       return result;
     } catch (err) {
       showToast("error", (err as Error).message);
@@ -1384,20 +2886,108 @@ export function App() {
     (duration: number, width: number, height: number) => {
       setProject((prev) => {
         if (prev.metadata.duration > 0 && prev.clips.length > 1) return prev;
-        const nextClips =
-          prev.clips.length === 1 && prev.clips[0].filename === "" && !prev.clips[0].localUrl
-            ? prev.clips
-            : prev.clips.map((c, i) => (i === 0 ? { ...c, duration } : c));
+        const first = prev.clips[0];
+        if (!first || (first.filename === "" && !first.localUrl)) return prev;
+        // Preserve custom clip timing if user extended the clip past source video length (e.g., 10s video inside 15s timing)
+        const preservedDur =
+          first.source_duration != null && first.duration > duration
+            ? first.duration
+            : duration;
+        const nextClips = prev.clips.map((c, i) =>
+          i === 0 ? { ...c, duration: preservedDur, source_duration: duration } : c
+        );
+        const totalDur = Math.max(prev.trim_end || 0, preservedDur);
         return {
           ...prev,
-          trim_end: duration,
+          trim_end: totalDur,
           clips: nextClips,
-          metadata: { ...prev.metadata, duration, width, height },
+          metadata: { ...prev.metadata, duration: totalDur, width, height },
         };
       });
     },
     []
   );
+
+  if (!authReady) {
+    return (
+      <div className="h-screen w-screen bg-[#0d0d16] text-zinc-200 flex items-center justify-center text-sm">
+        Checking your sign-in…
+      </div>
+    );
+  }
+
+  if (!userProfile) {
+    return (
+      <AuthModal
+        isOpen
+        required
+        onClose={() => undefined}
+        onAuthSuccess={() => {
+          setAuthReady(false);
+          void refreshAuthStatus();
+        }}
+      />
+    );
+  }
+
+  if (loadedWorkspaceUserId !== userProfile.id) {
+    return (
+      <div className="h-screen w-screen bg-[#0d0d16] text-zinc-200 flex items-center justify-center text-sm">
+        Loading your projects…
+      </div>
+    );
+  }
+
+  if (routePath === "/admin") {
+    return (
+      <>
+        <AdminPage
+          userProfile={userProfile}
+          featureFlags={featureFlags}
+          backendOnline={backendOnline}
+          localProjectsCount={projects.length}
+          onNavigateStudio={() => navigateTo("/")}
+          onOpenAuth={() => setShowAuthModal(true)}
+          onEnableLocalAdmin={handleEnableLocalAdmin}
+          onProfilePromoted={(promoted) => setUserProfile(promoted)}
+          onFeatureFlagsUpdated={setFeatureFlags}
+          onToast={showToast}
+        />
+        <AuthModal
+          isOpen={showAuthModal}
+          required={!userProfile}
+          onClose={() => setShowAuthModal(false)}
+          onAuthSuccess={() => {
+            void refreshAuthStatus();
+            showToast("success", "Signed in to Video Studio!");
+          }}
+        />
+        {toast && (
+          <div
+            className={`fixed top-14 right-4 z-50 px-3.5 py-2 rounded-xl border shadow-2xl text-xs font-medium flex items-center gap-2 ${
+              toast.kind === "error"
+                ? "bg-rose-950/95 border-rose-700 text-rose-100"
+                : "bg-emerald-950/95 border-emerald-700 text-emerald-100"
+            }`}
+          >
+            {toast.kind === "error" ? (
+              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            )}
+            <span>{toast.text}</span>
+            <button
+              type="button"
+              onClick={() => setToast(null)}
+              className="text-zinc-400 hover:text-white ml-1"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+      </>
+    );
+  }
 
   return (
     <div
@@ -1413,21 +3003,8 @@ export function App() {
         }
         e.preventDefault();
       }}
-      className="h-screen w-screen overflow-hidden flex flex-col bg-[#111317] text-zinc-100"
+      className="h-screen w-screen overflow-hidden flex flex-col bg-[#0d0d16] text-zinc-100"
     >
-      <input
-        ref={quickUploadRef}
-        type="file"
-        accept="video/*"
-        className="hidden"
-        onChange={(e) => {
-          const file = e.target.files?.[0];
-          if (file) {
-            handleUploadFile(file);
-            e.target.value = "";
-          }
-        }}
-      />
       <input
         ref={appendVideoRef}
         type="file"
@@ -1445,11 +3022,7 @@ export function App() {
       <TopBar
         project={project}
         projects={projects}
-        capabilities={capabilities}
-        backendOnline={backendOnline}
         isBusy={isBusy}
-        exportProgress={exportProgress}
-        lastExport={lastExport}
         toolMode={toolMode}
         canUndo={history.length > 0}
         canRedo={future.length > 0}
@@ -1457,15 +3030,29 @@ export function App() {
         onUndo={handleUndo}
         onRedo={handleRedo}
         onOpenShortcuts={() => setShowShortcuts(true)}
-        onChangeStyle={handleChangeStyle}
         onSelectProject={handleSelectProject}
         onOpenNewProject={() => setShowNewProjectModal(true)}
         onUploadFile={handleUploadFile}
         onCreateDemo={handleCreateDemo}
         onRenameProject={handleRenameProject}
-        onRemoveSilence={handleRemoveSilence}
-        onRevertSource={handleRevertSource}
-        onExportMp4={handleExportMp4}
+        onOpenExportSettings={() =>
+          setRightTab((t) => (t === "export" ? "video" : "export"))
+        }
+        userProfile={userProfile}
+        onOpenAuth={() => setShowAuthModal(true)}
+        onOpenAdmin={() => navigateTo("/admin")}
+        onOpenUserPanel={() => void handleOpenAccountPanel()}
+        onSignOut={async () => {
+          try {
+            await logout();
+          } catch (err) {
+            showToast("error", `Could not sign out: ${(err as Error).message}`);
+            return;
+          }
+          setShowAccountPanel(false);
+          setUserProfile(null);
+          showToast("success", "Signed out.");
+        }}
       />
 
       <div className="flex-1 min-h-0 flex flex-row overflow-hidden">
@@ -1480,7 +3067,6 @@ export function App() {
               setInspectorOpen(true);
             }
           }}
-          onQuickUpload={() => quickUploadRef.current?.click()}
         />
 
         <InspectorPanel
@@ -1506,7 +3092,7 @@ export function App() {
           onToggleOpen={() => setInspectorOpen((o) => !o)}
           onSeek={handleSeek}
           onSelectCaption={(id) =>
-            setSelectedItem(id ? { kind: "caption", id } : null)
+            handleSelectItem(id ? { kind: "caption", id } : null, false)
           }
           onChangeCaptions={handleChangeCaptions}
           onChangeStyle={handleChangeStyle}
@@ -1519,7 +3105,6 @@ export function App() {
           onChangeMusicTracks={handleChangeMusicTracks}
           onChangeWatermarkRemovals={handleChangeWatermarkRemovals}
           onChangeBrandWatermark={handleChangeBrandWatermark}
-          onApplyTemplate={handleApplyTemplate}
           onTrimChange={handleTrimChange}
           onToggleNormalizeAudio={handleToggleNormalizeAudio}
           onGenerateCaptions={handleGenerateCaptions}
@@ -1529,11 +3114,39 @@ export function App() {
           onUploadAsset={handleUploadAsset}
           onReplayAnimation={() => setAnimReplayKey((k) => k + 1)}
           onPreviewTransition={(xfade) =>
-            setPreviewTx({ xfade, key: Date.now() })
+            setPreviewTx(!xfade || xfade === "none" ? null : { xfade, key: Date.now() })
           }
           onSelectProject={handleSelectProject}
           onUploadFile={handleUploadFile}
+          onImportMediaFiles={handleImportAnyMediaFiles}
+          onImportMediaError={(message) =>
+            showToast("error", `Could not import dropped media: ${message}`)
+          }
+          mediaLibrary={mediaLibrary}
+          onAddLibraryMediaToTimeline={handleAddLibraryMediaToTimeline}
+          onAddStockVideo={handleAddStockVideoToTimeline}
+          onSetMediaAsBackground={handleSetMediaAsCanvasBackground}
           onCreateDemo={handleCreateDemo}
+          selectedCutIndex={selectedCutIndex}
+          onChangeClips={handleChangeClips}
+          onClearCutIndex={() => setSelectedCutIndex(null)}
+          onSelectElementItem={(target) => handleSelectItem(target, false)}
+          selectedEffectId={selectedEffectPreset?.id ?? null}
+          onSelectEffectPreset={(preset) => {
+            handleSelectItem(null, false);
+            setSelectedCutIndex(null);
+            if (preset.id === "none") {
+              handleChangeVideoEffect(null);
+              setSelectedEffectPreset(null);
+              return;
+            }
+            setSelectedEffectPreset(preset);
+            setRightTab("effect");
+          }}
+          onSwitchTab={(tab) => {
+            setActiveTab(tab);
+            setInspectorOpen(true);
+          }}
         />
 
         <main className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
@@ -1546,58 +3159,171 @@ export function App() {
             activeTab={activeTab}
             toolMode={toolMode}
             selectedItem={selectedItem}
+            selectedItems={selectedItems}
             animReplayKey={animReplayKey}
             previewTx={previewTx}
             drawTool={drawTool}
             drawColor={drawColor}
             drawSize={drawSize}
             drawOpacity={drawOpacity}
-            onSelectItem={setSelectedItem}
+            onSelectItem={handleSelectItem}
+            onSelectAllCanvasItems={handleSelectAllCanvasItems}
+            onGroupSelected={handleGroupSelected}
+            onUngroupSelected={handleUngroupSelected}
+            onDuplicateSelected={handleDuplicateSelected}
+            onDeleteSelected={handleDeleteSelected}
             onTimeUpdate={setCurrentTime}
             onPlayingChange={setIsPlaying}
             onSeek={handleSeek}
             onDetectedDuration={handleDetectedDuration}
             onChangeStyle={handleChangeStyle}
+            onChangeCaptions={handleChangeCaptions}
             onChangeCanvasTransform={handleChangeCanvasTransform}
+            onChangeCanvasSize={handleChangeCanvasSize}
             onChangeElements={handleChangeElements}
             onChangeOverlays={handleChangeOverlays}
+            onAddOverlayAsNextSlide={handleAddOverlayAsNextSlide}
             onChangeDrawStrokes={handleChangeDrawStrokes}
             onChangeWatermarkRemovals={handleChangeWatermarkRemovals}
             onChangeBrandWatermark={handleChangeBrandWatermark}
           />
-
-          <BottomTimeline
-            duration={project.metadata.duration}
-            clips={project.clips}
-            currentTime={currentTime}
-            trimStart={project.trim_start}
-            trimEnd={project.trim_end}
-            timelineZoom={timelineZoom}
-            captions={project.captions}
-            voiceovers={project.voiceovers}
-            musicTracks={project.music_tracks}
-            elements={project.elements}
-            overlays={project.overlays}
-            transition={project.transition}
-            selectedItem={selectedItem}
-            silenceRemoved={project.silence_removed}
-            onSeek={handleSeek}
-            onTimelineZoomChange={setTimelineZoom}
-            onTrimChange={handleTrimChange}
-            onChangeCaptions={handleChangeCaptions}
-            onChangeVoiceovers={handleChangeVoiceovers}
-            onChangeMusicTracks={handleChangeMusicTracks}
-            onChangeElements={handleChangeElements}
-            onChangeOverlays={handleChangeOverlays}
-            onAddSlide5s={handleAddSlide5s}
-            onAppendVideoClick={() => appendVideoRef.current?.click()}
-            onSelectItem={setSelectedItem}
-            onDuplicateSelected={handleDuplicateSelected}
-            onSplitCaptionAtPlayhead={handleSplitCaptionAtPlayhead}
-            onDeleteSelected={handleDeleteSelected}
-          />
         </main>
+
+        <RightInspector
+          project={project}
+          currentTime={currentTime}
+          activeTab={rightTab}
+          selectedItem={selectedItem}
+          selectedCount={selectedItems.length}
+          selectedCutIndex={selectedCutIndex}
+          availableFonts={capabilities?.bengali_fonts ?? []}
+          backendOnline={backendOnline}
+          capabilities={capabilities}
+          isBusy={isBusy}
+          exportProgress={exportProgress}
+          lastExport={lastExport}
+          onSelectTab={(t) => {
+            if (t !== "transition") setSelectedCutIndex(null);
+            setRightTab(t);
+          }}
+          onClearSelection={() => {
+            handleSelectItem(null, false);
+            setSelectedCutIndex(null);
+          }}
+          onSeek={handleSeek}
+          onChangeClips={handleChangeClips}
+          onResizeClip={handleResizeClip}
+          onChangeCaptions={handleChangeCaptions}
+          onChangeVoiceovers={handleChangeVoiceovers}
+          onChangeMusicTracks={handleChangeMusicTracks}
+          onChangeElements={handleChangeElements}
+          onChangeOverlays={handleChangeOverlays}
+          onAddOverlayAsNextSlide={handleAddOverlayAsNextSlide}
+          onChangeCanvasTransform={handleChangeCanvasTransform}
+          onChangeCanvasSize={handleChangeCanvasSize}
+          onChangeStyle={handleChangeStyle}
+          onChangeTransition={handleChangeTransition}
+          onTrimChange={handleTrimChange}
+          onToggleNormalizeAudio={handleToggleNormalizeAudio}
+          onReplayAnimation={() => setAnimReplayKey((k) => k + 1)}
+          onPreviewTransition={(xfade) =>
+            setPreviewTx(!xfade || xfade === "none" ? null : { xfade, key: Date.now() })
+          }
+          onOpenLeftTransitions={() => {
+            setActiveTab("transitions");
+            setInspectorOpen(true);
+          }}
+          onRemoveSilence={handleRemoveSilence}
+          onRevertSource={handleRevertSource}
+          onSplitCaptionAtPlayhead={handleSplitCaptionAtPlayhead}
+          onDuplicateSelected={handleDuplicateSelected}
+          onDeleteSelected={handleDeleteSelected}
+          onGroupSelected={handleGroupSelected}
+          onUngroupSelected={handleUngroupSelected}
+          selectedEffectPreset={selectedEffectPreset}
+          onChangeVideoEffect={handleChangeVideoEffect}
+          onExportMp4={handleExportMp4}
+          onDownloadExport={triggerBrowserDownload}
+        />
       </div>
+
+      <BottomTimeline
+        duration={project.metadata.duration}
+        clips={project.clips}
+        currentTime={currentTime}
+        trimStart={project.trim_start}
+        trimEnd={project.trim_end}
+        timelineZoom={timelineZoom}
+        captions={project.captions}
+        voiceovers={project.voiceovers}
+        musicTracks={project.music_tracks}
+        elements={project.elements}
+        overlays={project.overlays}
+        transition={project.transition}
+        videoEffect={project.video_effect}
+        subtitleAnimation={project.subtitle_style.animation}
+        selectedItem={selectedItem}
+        selectedItems={selectedItems}
+        silenceRemoved={project.silence_removed}
+        hasClipboard={Boolean(clipboard)}
+        onSeek={handleSeek}
+        onOpenEffectSettings={() => {
+          handleSelectItem(null, false);
+          setActiveTab("effects");
+          setInspectorOpen(true);
+          setRightTab("effect");
+        }}
+        onTimelineZoomChange={setTimelineZoom}
+        onTrimChange={handleTrimChange}
+        onChangeCaptions={handleChangeCaptions}
+        onChangeVoiceovers={handleChangeVoiceovers}
+        onChangeMusicTracks={handleChangeMusicTracks}
+        onChangeElements={handleChangeElements}
+        onChangeOverlays={handleChangeOverlays}
+        onAddSlide5s={handleAddSlide5s}
+        onResizeClip={handleResizeClip}
+        onReorderClip={handleReorderClip}
+        onAppendVideoClick={() => appendVideoRef.current?.click()}
+        onDropMedia={handleAddLibraryMediaToTimeline}
+        onSelectItem={handleSelectItem}
+        onSelectManyItems={(items) => {
+          setSelectedItems(items);
+          setSelectedItem(items.length > 0 ? items[items.length - 1] : null);
+        }}
+        onSelectAudioTrack={() => {
+          handleSelectItem(null, false);
+          setSelectedCutIndex(null);
+          setActiveTab("music");
+          setInspectorOpen(true);
+          setRightTab("audio");
+        }}
+        onOpenClipTransition={(clipIndex) => {
+          handleSelectItem(null, false);
+          setSelectedCutIndex(clipIndex);
+          setActiveTab("transitions");
+          setInspectorOpen(true);
+          setRightTab("transition");
+        }}
+        onCopySelected={handleCopySelected}
+        onPasteAtTime={(t) => {
+          if (clipboard) pasteClipboardItem(clipboard, t);
+        }}
+        onFocusItemTab={(kind) => {
+          const tabMap = {
+            video: "uploads",
+            caption: "subtitles",
+            voiceover: "voiceover",
+            music: "music",
+            element: "elements",
+            overlay: "overlays",
+          } as const;
+          setActiveTab(tabMap[kind]);
+          setInspectorOpen(true);
+        }}
+        onDuplicateSelected={handleDuplicateSelected}
+        onSplitCaptionAtPlayhead={handleSplitCaptionAtPlayhead}
+        onDeleteSelected={handleDeleteSelected}
+      />
 
       {/* New Project Canvas Size Setup Modal */}
       <NewProjectModal
@@ -1606,6 +3332,27 @@ export function App() {
         onCreateBlank={handleCreateBlankProject}
         onCreateDemo={handleCreateDemo}
       />
+
+      {/* Account login and registration */}
+      <AuthModal
+        isOpen={showAuthModal}
+        onClose={() => setShowAuthModal(false)}
+        onAuthSuccess={() => {
+          void refreshAuthStatus();
+          showToast("success", "Signed in to Video Studio!");
+        }}
+      />
+      {showAccountPanel && userProfile && (
+        <AccountPanelModal
+          profile={userProfile}
+          history={historyEntries}
+          isLoadingHistory={isLoadingHistory}
+          isDeletingAccount={isDeletingAccount}
+          onRestore={handleRestoreHistory}
+          onDeleteAccount={() => void handleDeleteMyAccount()}
+          onClose={() => setShowAccountPanel(false)}
+        />
+      )}
 
       {/* Keyboard Shortcuts Cheat-Sheet Modal */}
       {showShortcuts && (

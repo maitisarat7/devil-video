@@ -5,24 +5,45 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 
 from app.config import OUTPUTS_DIR, ensure_directories
-from app.models import ExportRequest, ImportSrtRequest, Project
+from app.dependencies.auth import get_current_user
+from app.models import ExportRequest, ImportSrtRequest, Project, UserProfile
+from app.services.feature_flags import get_feature_flags
 from app.services.ffmpeg_service import export_video
-from app.services.storage import get_project, resolve_media_path, save_project
+from app.services import database_service
+from app.services.storage import resolve_media_path
 from app.services.subtitle_service import generate_ass, generate_srt, parse_srt
 
-router = APIRouter(prefix="/api/projects", tags=["export"])
+router = APIRouter(
+    prefix="/api/projects",
+    tags=["export"],
+    dependencies=[Depends(get_current_user)],
+)
+
+
+def _get_user_project(project_id: str, user: UserProfile) -> Project:
+    project = database_service.get_user_project(project_id, user.id)
+    if project is None:
+        raise HTTPException(status_code=404, detail=f"Project {project_id!r} not found")
+    return project
+
+
+def _persist_project(project: Project, user: UserProfile) -> Project:
+    persisted = database_service.upsert_user_project(project, user.id)
+    database_service.record_project_history(persisted, user.id)
+    return persisted
 
 
 @router.get("/{project_id}/subtitles.srt")
-def api_download_srt(project_id: str, shift_to_trim: bool = True):
-    try:
-        project = get_project(project_id)
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+def api_download_srt(
+    project_id: str,
+    shift_to_trim: bool = True,
+    user: UserProfile = Depends(get_current_user),
+):
+    project = _get_user_project(project_id, user)
 
     srt_text = generate_srt(
         project.captions,
@@ -39,27 +60,35 @@ def api_download_srt(project_id: str, shift_to_trim: bool = True):
 
 
 @router.post("/{project_id}/subtitles/import-srt", response_model=Project)
-def api_import_srt(project_id: str, payload: ImportSrtRequest):
-    try:
-        project = get_project(project_id)
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+def api_import_srt(
+    project_id: str,
+    payload: ImportSrtRequest,
+    user: UserProfile = Depends(get_current_user),
+):
+    project = _get_user_project(project_id, user)
 
     parsed = parse_srt(payload.srt_content)
     if not parsed:
         raise HTTPException(status_code=422, detail="Could not parse any valid SRT caption blocks.")
 
     project.captions = parsed
-    return save_project(project)
+    return _persist_project(project, user)
 
 
 @router.post("/{project_id}/export")
-def api_export_mp4(project_id: str, payload: ExportRequest):
+def api_export_mp4(
+    project_id: str,
+    payload: ExportRequest,
+    user: UserProfile = Depends(get_current_user),
+):
+    flags = get_feature_flags()
+    if user is not None and user.role != "admin" and not flags.free_user_server_export_enabled:
+        raise HTTPException(
+            status_code=403,
+            detail="Server FFmpeg export is restricted for free users. Use Browser Canvas Export.",
+        )
     ensure_directories()
-    try:
-        project = get_project(project_id)
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    project = _get_user_project(project_id, user)
 
     if not project.active_filename:
         raise HTTPException(status_code=400, detail="Project has no video media to export.")
@@ -143,7 +172,7 @@ def api_export_mp4(project_id: str, payload: ExportRequest):
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     project.last_export_filename = export_mp4_name
-    save_project(project)
+    _persist_project(project, user)
 
     return {
         "project_id": project.id,

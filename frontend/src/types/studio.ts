@@ -1,11 +1,19 @@
 import type { FontWeightId } from "../data/catalog";
 
+export const MEDIA_LIBRARY_DRAG_TYPE = "application/x-devil-video-media";
+
 export interface CaptionSegment {
   id: string;
   start: number;
   end: number;
   text: string;
   language?: string | null;
+  position?: SubtitlePosition | null;
+  pos_x?: number | null;
+  pos_y?: number | null;
+  rotation?: number | null;
+  animation?: string | null;
+  group_id?: string | null;
 }
 
 export type SubtitlePosition = "bottom" | "center" | "top" | "custom";
@@ -28,6 +36,7 @@ export interface SubtitleStyle {
   animation: string;
   animation_duration: number;
   rotation?: number;
+  group_id?: string | null;
 }
 
 export interface TransitionConfig {
@@ -79,6 +88,7 @@ export type ElementPatternType =
 
 export interface ShapeElementItem {
   id: string;
+  label?: string;
   shape: ElementShapeType;
   pattern: ElementPatternType;
   fill_color: string;
@@ -91,11 +101,16 @@ export interface ShapeElementItem {
   rotation: number;
   start: number;
   end: number;
+  shadow_enabled?: boolean;
+  shadow_color?: string;
+  animation?: string;
+  group_id?: string | null;
 }
 
 export interface OverlayItem {
   id: string;
-  kind: "badge" | "image" | "vignette";
+  kind: "badge" | "image" | "video" | "vignette";
+  preset_id?: string;
   label: string;
   filename: string;
   localUrl?: string;
@@ -106,8 +121,36 @@ export interface OverlayItem {
   bg_color: string;
   text_color: string;
   rotation?: number;
+  font_family?: string;
+  font_size?: number;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  align?: "left" | "center" | "right";
+  bg_enabled?: boolean;
+  shadow_enabled?: boolean;
+  shadow_color?: string;
+  animation?: string;
+  is_background?: boolean;
+  fit_mode?: "contain" | "cover";
+  keyframes?: OverlayKeyframe[];
   start: number;
   end: number;
+  group_id?: string | null;
+}
+
+export interface OverlayKeyframe {
+  time: number;
+  x: number;
+  y: number;
+  width: number;
+  opacity: number;
+  rotation: number;
+}
+
+export interface SpeedCurvePoint {
+  position: number;
+  speed: number;
 }
 
 export interface DrawStrokeItem {
@@ -130,6 +173,7 @@ export interface WatermarkRemovalRegion {
   width: number;
   height: number;
   blur_strength: number;
+  group_id?: string | null;
 }
 
 export interface BrandWatermarkConfig {
@@ -150,10 +194,18 @@ export interface VideoClipItem {
   id: string;
   label: string;
   filename: string;
+  source_url?: string;
+  image_url?: string;
   localUrl?: string;
   start: number;
   duration: number;
+  source_duration?: number;
+  source_offset?: number;
+  speed_curve?: SpeedCurvePoint[];
+  sample_scene?: string;
   bg_color?: string;
+  transition?: string;
+  transition_duration?: number;
 }
 
 export interface VideoMetadata {
@@ -167,6 +219,15 @@ export interface VideoMetadata {
 
 export type CaptionLanguage = "auto" | "bn" | "en";
 export type WhisperModelSize = "tiny" | "base" | "small" | "medium";
+
+export interface VideoEffectConfig {
+  effect_id: string;
+  name: string;
+  duration: number;
+  ease: "Ease In Out" | "Linear" | "Ease In" | "Ease Out" | "Bounce";
+  opacity: number;
+  apply_to: "in" | "out" | "both";
+}
 
 export interface Project {
   id: string;
@@ -182,6 +243,7 @@ export interface Project {
   metadata: VideoMetadata;
   subtitle_style: SubtitleStyle;
   transition: TransitionConfig;
+  video_effect?: VideoEffectConfig | null;
   canvas_transform: CanvasTransform;
   captions: CaptionSegment[];
   clips: VideoClipItem[];
@@ -213,6 +275,12 @@ export interface BengaliFontInfo {
   bengali_ready: string;
 }
 
+export interface FeatureFlagsConfig {
+  free_user_whisper_enabled: boolean;
+  free_user_tts_enabled: boolean;
+  free_user_server_export_enabled: boolean;
+}
+
 export interface Capabilities {
   ffmpeg: string | null;
   ffprobe: string | null;
@@ -221,6 +289,7 @@ export interface Capabilities {
   local_tts: string;
   bengali_fonts: BengaliFontInfo[];
   platform: string;
+  feature_flags?: FeatureFlagsConfig;
 }
 
 export interface ExportResult {
@@ -229,4 +298,88 @@ export interface ExportResult {
   mp4_url: string;
   srt_filename: string | null;
   srt_url: string | null;
+}
+
+export interface MediaLibraryItem {
+  id: string;
+  kind: "video" | "image" | "audio";
+  category?: "video" | "photo" | "music" | "sfx";
+  name: string;
+  duration: number;
+  source_duration?: number;
+  sample_scene?: string;
+  sfx_id?: string;
+  music_id?: string;
+  url?: string;
+  sourceUrl?: string;
+  thumbnailUrl?: string;
+  filename?: string;
+  bg_color?: string;
+  gradient?: string;
+}
+
+export interface StockVideoItem {
+  id: number;
+  tags: string;
+  duration: number;
+  thumbnail_url: string;
+  video_url: string;
+  page_url: string;
+  user: string;
+  width: number;
+  height: number;
+}
+
+export interface StockVideosResponse {
+  total: number;
+  total_hits: number;
+  page: number;
+  per_page: number;
+  videos: StockVideoItem[];
+}
+
+export interface UserProfile {
+  id: string;
+  email: string;
+  role: "user" | "admin";
+  storage_used_bytes: number;
+  storage_limit_bytes: number;
+  is_banned: boolean;
+  created_at: string;
+}
+
+export interface MediaAssetRecord {
+  id: string;
+  user_id: string;
+  r2_key: string;
+  original_name: string;
+  file_size_bytes: number;
+  mime_type: string;
+  created_at: string;
+}
+
+export interface ProjectHistoryEntry {
+  id: string;
+  project_id: string;
+  project_title: string;
+  created_at: string;
+}
+
+export interface AuthSessionStatusResponse {
+  authenticated: boolean;
+  database_configured: boolean;
+  r2_configured: boolean;
+  require_auth: boolean;
+  profile: UserProfile | null;
+  feature_flags?: FeatureFlagsConfig;
+}
+
+export interface AdminOverviewResponse {
+  total_users: number;
+  total_projects: number;
+  total_assets: number;
+  total_storage_used_bytes: number;
+  r2_global_quota_bytes: number;
+  feature_flags: FeatureFlagsConfig;
+  users: UserProfile[];
 }
